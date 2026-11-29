@@ -758,4 +758,43 @@ in
 end
 \<close>
 
+
+section \<open>The name and the identity of a solver\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  val tac = K (K no_tac): Proof.context -> int -> tactic;
+  val one = Simplifier.mk_solver "one" tac;
+  val one' = Simplifier.mk_solver "one" tac;
+in
+  val _ = check "solver_name: the name given to mk_solver" (Simplifier.solver_name one = "one");
+  val _ = check "eq_solver: a solver is itself" (Simplifier.eq_solver (one, one));
+  (*the identity is the stamp of mk_solver, not the name or the tactic*)
+  val _ =
+    check "eq_solver: two solvers of one name and tactic differ"
+      (not (Simplifier.eq_solver (one, one')));
+  (*a solver put into a simpset is the one found in it, with its identity and its name*)
+  val _ =
+    check "the solvers of a simpset are those put into it"
+      (case
+        Simplifier.solvers
+          (ctxt |> Simplifier.set_unsafe_solver one |> Simplifier.set_safe_solver one')
+       of
+        ([u], [s]) =>
+          Simplifier.eq_solver (u, one) andalso Simplifier.eq_solver (s, one') andalso
+          not (Simplifier.eq_solver (s, one)) andalso Simplifier.solver_name u = "one"
+      | _ => false);
+  (*added twice, a solver is in the simpset once*)
+  val _ =
+    check "add_unsafe_solver inserts by identity"
+      (let
+        val ctxt' = ctxt |> Simplifier.add_unsafe_solver one |> Simplifier.add_unsafe_solver one;
+        val ctxt'' = ctxt' |> Simplifier.add_unsafe_solver one';
+        fun count ctxt = length (filter (fn s => Simplifier.solver_name s = "one")
+          (#1 (Simplifier.solvers ctxt)));
+      in count ctxt' = 1 andalso count ctxt'' = 2 end);
+end
+\<close>
+
 end

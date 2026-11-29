@@ -77,6 +77,8 @@
 - 作者「于此同时你可以提交，push，并通知 concept A1 rebase」：私有树提交 `94c1377` 已推 origin；feature 仓库注册提交 `adf8396`（作者批准的 18 个新文件：打包 9 个、测试 8 个、本计划）已推 origin main；已通知 concept A1，它已按 SKILL 3.7 把 base 改成 generic_mksimps（私有树快进到 94c1377，它那边的推送交作者处理），等测试通过的通知。
 - 2026-11-28，会话 concept A1 加了两个接口：`assumed_prems`、`reset_simp_depth`（4.6）。测试在 `tests/Generic_Mksimps_Test.thy`：第 2 节多四项 `assumed_prems` 的检查，末尾一节"The simp depth is reset"（不编号）。
   私有树的 Pure、HOL 与测试 session 构建通过；代码评审一个 Opus agent，结论"改几处措辞与测试后可接受"，已照改。
+- 2026-11-29，会话 concept A1 导出了两个 Pure 里本来就有的函数：`solver_name`、`eq_solver`（4.6）。测试在 `tests/Generic_Mksimps_Test.thy` 末尾一节"The name and the identity of a solver"（不编号）。
+  来由：concept 的 condition solver 用 Isabelle 自己的 `Simplifier.solver` 类型（作者 2026-11-29 06:12 UTC 对 concept B2：「交给你自决了」；concept B2 定用它），要按 solver 的身份比较、按名字打印。
 
 **本会话不碰 concept 的任何文件**（`CONCEPT_UNARY_PLAN.md`、`CONCEPT_OWN_TYPE_PLAN.md`、`CONCEPT_INSTANCE_CONTEXT_PLAN.md`、`CONCEPT_TAT_NOTES.md`、`contrib/concept`），它们归另一个 fork。要告诉 concept 的内容在 4.8，评审通过后再发（作者第九批）。
 
@@ -297,6 +299,8 @@ val mksimps_context: thm -> Proof.context -> thm list * Proof.context
 val simproc_can_use_thm: Proof.context -> thm -> bool
 val assumed_prems: Proof.context -> thm list
 val reset_simp_depth: Proof.context -> Proof.context
+val solver_name: solver -> string
+val eq_solver: solver * solver -> bool
 ```
 
 来源：`add`、`del` 是作者第三批逐字给的；`make_mksimps_handler` 的 `option` 是第五批，`priority` 字段是第六批（作者选了我提的"整数优先级"那一种），`kept_by_clear_simpset` 字段是第十批（作者确认加这个配置；字段名是我提的）；`mksimps_context` 这个名字作者在第三批用过，类型与槽位相同（第 8 节，第十批批准）；`simproc_can_use_thm` 的名字是作者第九批提议、我赞同。
@@ -314,6 +318,9 @@ val reset_simp_depth: Proof.context -> Proof.context
   代价：`simp_depth_limit` 不再截断经过它的递归；在里面再启动它的代码要自己停。
   没有现成的函数能做到：`clear_simpset` 保留深度，`merge_ss` 取大的那个，`empty_simpset`、`init_simpset` 丢掉内容。
   来由：concept 消条件时用的 simpset 取自调用处，可能在一次化简的深处；作者 2026-11-28 12:59 UTC 对 concept A1：「你自决吧，但一定要深思，如有需要 run Opus agents」，concept A1 定为重置（一个只读的 Opus agent 的分析与它一致）。
+- **`solver_name s`、`eq_solver (s, s')`**（2026-11-29 导出，会话 concept A1）：`Pure/raw_simplifier.ML` 里本来就有、只是不在签名里的两个函数。
+  `solver_name` 给出造这个 solver 时 `mk_solver` 收到的名字；`eq_solver` 按 `mk_solver` 新造的那个戳比较两个 solver，simpset 自己就是这样区分它们的：名字与 tactic 都相同的两个 solver 是两个。
+  没有改任何行为，只在 `RAW_SIMPLIFIER` 的签名里加了两行。把 solver 当值保存的代码（打印是哪个 solver 证掉的、按 solver 给缓存做键）需要它们。
 - **处理器的参数顺序**照需求 1（上下文在前），不改。
 
 **注释必须写明的陷阱【已定：作者第九批要求写清】。** `add_mksimps_handler` 和 `simproc_can_use_thm` 的注释写明下面这些，不靠读者自己推：

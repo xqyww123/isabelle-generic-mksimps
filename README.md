@@ -232,6 +232,19 @@ and under a lowered limit possibly none, than the same simplification started ou
 outside (open `Simp_Steps` counters still count its steps). `simp_depth_limit` no longer cuts a
 recursion through it; code that starts it again from inside must end by itself.
 
+## The name and the identity of a solver
+
+```ML
+Simplifier.solver_name : Simplifier.solver -> string
+Simplifier.eq_solver : Simplifier.solver * Simplifier.solver -> bool
+```
+
+Two functions that `Pure/raw_simplifier.ML` defines but does not export. `solver_name` gives the
+name that `Simplifier.mk_solver` was given. `eq_solver` compares two solvers by the fresh stamp
+that `mk_solver` makes, which is how a simpset tells them apart: two solvers made with the same
+name and tactic are different solvers. Code that keeps a solver as a value, to print which one
+solved a goal or to key a cache by it, needs both.
+
 ## Sources
 
 The Isabelle sources a version of this package was made from, with this feature and the ones it is
