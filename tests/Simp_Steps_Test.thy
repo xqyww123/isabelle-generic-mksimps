@@ -703,4 +703,217 @@ in
 end;
 \<close>
 
+
+section \<open>13. \<open>room\<close>\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+in
+  val _ = check "13: no room without a counter" (Simp_Steps.room ctxt = NONE);
+
+  val _ =
+    check "13: the room of a bounded run, before and after steps"
+      (ending 50 (fn ctxt' =>
+          let val before = Simp_Steps.room ctxt'
+          in steps 7 ctxt'; (before, Simp_Steps.room ctxt') end) ctxt =
+        Returned (SOME 50, SOME 43));
+
+  (*the run around has 6 steps left, the nested one 100; then the nested one has 2 left*)
+  val _ =
+    check "13: the least over the open counters"
+      (ending 10 (fn ctxt' =>
+          (steps 4 ctxt';
+           (ending 100 Simp_Steps.room ctxt',
+            ending 2 (fn ctxt'' => (steps 1 ctxt''; Simp_Steps.room ctxt'')) ctxt'))) ctxt =
+        Returned (Returned (SOME 6), Returned (SOME 1)));
+
+  (*charge takes the room and not one step more; then every charge is refused, and the run
+    has reached its bound*)
+  val _ =
+    let
+      val seen = Unsynchronized.ref NONE;
+      fun refused k ctxt' = (Simp_Steps.charge k ctxt'; false) handle Simp_Steps.EXCEEDED => true;
+    in
+      check "13: a run that takes its room and one step more reaches its bound"
+        (is_reached (ending 10 (fn ctxt' =>
+          let
+            val _ = steps 3 ctxt';
+            val _ = Simp_Steps.charge (the (Simp_Steps.room ctxt')) ctxt';
+            val full = Simp_Steps.room ctxt';
+            val one = refused 1 ctxt';
+            val reached = Simp_Steps.room ctxt';
+          in seen := SOME (full, one, reached, refused 0 ctxt') end) ctxt));
+      check "13: room is the greatest charge taken"
+        (! seen = SOME (SOME 0, true, SOME ~1, true))
+    end;
+
+  (*a charge of 0 is taken where the room is 0*)
+  val _ =
+    check "13: no room left, nothing refused yet"
+      (ending 3 (fn ctxt' =>
+          (steps 3 ctxt'; Simp_Steps.charge 0 ctxt'; Simp_Steps.room ctxt')) ctxt =
+        Returned (SOME 0));
+end;
+\<close>
+
+
+section \<open>14. \<open>meter\<close>\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  val thy = \<^theory>;
+  val m = #2 (counted finite ctxt);
+in
+  (*steps on the context of the meter count on it; steps on the context it was made from do
+    not*)
+  val _ =
+    let val (ctxt', read) = Simp_Steps.meter ctxt in
+      check "14: a new meter has counted nothing" (read () = 0);
+      steps 7 ctxt';
+      finite ctxt';
+      steps 100 ctxt;
+      finite ctxt;
+      check "14: a meter counts the steps on its context" (read () = 7 + m);
+      check "14: count reads a meter in front" (Simp_Steps.count ctxt' = SOME (7 + m));
+      check "14: the context it was made from has no counter" (Simp_Steps.count ctxt = NONE)
+    end;
+
+  (*no bound: nothing is refused, and room does not see a meter*)
+  val _ =
+    let val (ctxt', read) = Simp_Steps.meter ctxt in
+      Simp_Steps.charge 1000000 ctxt';
+      check "14: a meter refuses nothing" (read () = 1000000);
+      check "14: a meter leaves no room to ask for" (Simp_Steps.room ctxt' = NONE)
+    end;
+
+  (*a meter opened in a bounded run after 3 steps: it counts what follows, in front of the
+    counter of the run, which counts on; room is that of the run*)
+  val _ =
+    check "14: a meter in a bounded run"
+      (ending 50 (fn ctxt' =>
+          let
+            val _ = steps 3 ctxt';
+            val (ctxt'', read) = Simp_Steps.meter ctxt';
+            val _ = steps 4 ctxt'';
+          in (read (), Simp_Steps.count ctxt'', Simp_Steps.count ctxt', Simp_Steps.room ctxt'') end)
+          ctxt =
+        Returned (4, SOME 4, SOME 7, SOME 43));
+
+  (*a bounded run around the steps: the meter counts what the run counts, the refused step
+    included*)
+  val _ =
+    let val (ctxt', read) = Simp_Steps.meter ctxt in
+      check "14: a bounded run on the context of a meter" (ending m finite ctxt' = Returned ());
+      check "14: its steps count on the meter" (read () = m);
+      check "14: a run that reaches its bound" (is_reached (ending 10 spin ctxt'));
+      check "14: the refused step counts on the meter" (read () = m + 11)
+    end;
+
+  (*a refused step of the run around the meter counts on the meter, and EXCEEDED passes*)
+  val _ =
+    let val read = Unsynchronized.ref (fn () => ~1) in
+      check "14: a meter inside a run that reaches its bound"
+        (is_reached (ending 10 (fn ctxt' =>
+          let val (ctxt'', r) = Simp_Steps.meter ctxt'
+          in read := r; spin ctxt'' end) ctxt));
+      check "14: the meter has counted the refused step" (! read () = 11)
+    end;
+
+  (*a charge that does not fit counts on the meter what it counts on the counter of the run:
+    up to the refused step, and nothing once the run has reached its bound*)
+  val _ =
+    let val seen = Unsynchronized.ref NONE in
+      check "14: a run with a meter that reaches its bound by a charge"
+        (is_reached (ending 10 (fn ctxt' =>
+          let val (ctxt'', read) = Simp_Steps.meter ctxt' in
+            ignore (try (Simp_Steps.charge 20) ctxt'');
+            ignore (try (Simp_Steps.charge 5) ctxt'');
+            seen := SOME (read (), Simp_Steps.count ctxt')
+          end) ctxt));
+      check "14: a refused charge counts on the meter as on the run" (! seen = SOME (11, SOME 11))
+    end;
+
+  (*the meter is not closed with the run it was opened in; the counter of the run is*)
+  val _ =
+    let
+      val kept = Unsynchronized.ref NONE;
+      val _ =
+        ending 50 (fn ctxt' =>
+          let val (ctxt'', read) = Simp_Steps.meter ctxt'
+          in steps 7 ctxt''; kept := SOME (ctxt'', read) end) ctxt;
+      val (ctxt'', read) = the (! kept);
+    in
+      steps 100 ctxt'';
+      check "14: a meter outlives the run it was opened in" (read () = 107);
+      check "14: the run it was opened in is closed" (Simp_Steps.room ctxt'' = NONE)
+    end;
+
+  (*a new context that inherits counts on the meter*)
+  val _ =
+    let
+      val (ctxt', read) = Simp_Steps.meter ctxt;
+      val new = Simp_Steps.inherit ctxt' (Proof_Context.init_global thy);
+    in
+      steps 7 new;
+      finite new;
+      check "14: inherit carries a meter" (read () = 7 + m)
+    end;
+
+  (*two meters: the inner one is opened later and has counted less*)
+  val _ =
+    let
+      val (ctxt', outer) = Simp_Steps.meter ctxt;
+      val _ = steps 3 ctxt';
+      val (ctxt'', inner) = Simp_Steps.meter ctxt';
+      val _ = steps 4 ctxt'';
+    in check "14: a meter inside a meter" ((outer (), inner ()) = (7, 4)) end;
+end;
+\<close>
+
+
+section \<open>15. \<open>uncounted\<close>\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+in
+  (*neither the counter of the run nor the meter counts steps on the uncounted context, and
+    nothing is refused there*)
+  val _ =
+    check "15: steps on an uncounted context"
+      (ending 3 (fn ctxt' =>
+          let
+            val (ctxt'', read) = Simp_Steps.meter ctxt';
+            val free = Simp_Steps.uncounted ctxt'';
+          in
+            steps 100 free;
+            finite free;
+            (Simp_Steps.count free, Simp_Steps.room free, read (), Simp_Steps.count ctxt')
+          end) ctxt =
+        Returned (NONE, NONE, 0, SOME 0));
+
+  (*a bounded run on an uncounted context counts on its own counter only: it reaches its
+    bound, and the run around has counted nothing*)
+  val _ =
+    check "15: a bounded run on an uncounted context"
+      (ending 3 (fn ctxt' =>
+          (ending 10 spin (Simp_Steps.uncounted ctxt'), Simp_Steps.count ctxt')) ctxt =
+        Returned (Reached, SOME 0));
+
+  (*where the run around has reached its bound, steps on an uncounted context are still made,
+    also in a bounded run of its own*)
+  val _ =
+    let val seen = Unsynchronized.ref NONE in
+      check "15: the run around has reached its bound"
+        (is_reached (ending 3 (fn ctxt' =>
+          (ignore (try (steps 10) ctxt');
+           steps 10 (Simp_Steps.uncounted ctxt');
+           nested seen 10 (steps 10) (Simp_Steps.uncounted ctxt'))) ctxt));
+      check "15: uncounted where a counter has reached its bound" (! seen = SOME (Returned ()))
+    end;
+end;
+\<close>
+
 end

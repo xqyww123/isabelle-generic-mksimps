@@ -80,15 +80,18 @@ has its own premises; add the outer ones with `Simplifier.add_prems` to keep the
 ```ML
 exception Simp_Steps.EXCEEDED
 Simp_Steps.limited : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
+Simp_Steps.meter : Proof.context -> Proof.context * (unit -> int)
 Simp_Steps.step : Proof.context -> unit
 Simp_Steps.charge : int -> Proof.context -> unit
+Simp_Steps.room : Proof.context -> int option
 Simp_Steps.count : Proof.context -> int option
 Simp_Steps.inherit : Proof.context -> Proof.context -> Proof.context
+Simp_Steps.uncounted : Proof.context -> Proof.context
 ```
 
 `limited N f ctxt` (`N ≥ 0`) runs `f` with at most `N` simplifier steps. It gives `f` a context
 that carries a new *step counter* with bound `N`, in front of the counters that `ctxt` carries
-already (those of the enclosing `limited` calls). The simplifier counts each step on every counter
+already (those of the enclosing `limited` calls, and meters). The simplifier counts each step on every counter
 of its context. There is no option and no Isar syntax: the bound comes from the caller, and on a
 context without a counter the simplifier works exactly as before.
 
@@ -143,11 +146,24 @@ result. Nested runs each have their own bound: when `limited 100` reaches its bo
 its counter. With the same `N` everywhere, a nested `limited N` never returns `NONE` itself:
 `EXCEEDED` passes through it, and the outermost one returns `NONE`.
 
-- `count ctxt` is the count of the innermost counter, or `NONE` outside every `limited`. Read at
-  the end of `f` on the context `f` received, it is what this run counted.
+- `count ctxt` is the count of the innermost counter, or `NONE` where the context carries none.
+  Read at the end of `f` on the context `f` received, it is what this run counted.
 - `step ctxt` counts one step, as the simplifier does.
 - `charge k ctxt` (`k ≥ 0`) counts `k` steps at once, up to the first refused one. If a counter has
   already reached its bound it raises `EXCEEDED` and counts nothing, also for `k = 0`.
+- `room ctxt` is the greatest `k` that `charge k ctxt` counts without `EXCEEDED`: the least, over
+  the counters of `ctxt` that have a bound `N`, of `N` minus what that counter has counted. It is
+  `0` where the next step is refused, `-1` once a counter has reached its bound, and `NONE` where
+  no counter of `ctxt` has a bound. Ask it before a `charge` that must be counted in full or not at
+  all.
+- `meter ctxt` gives a context that carries one more counter, a *meter*, in front of those of
+  `ctxt`, and a function that reads what the meter has counted. A meter has no bound: it refuses
+  nothing and `room` does not see it. It counts like the other counters of its context, a refused
+  step included, and `count` on that context reads it. It is never closed: it keeps counting on a
+  context that outlives the `limited` it was opened in. Use it to measure work that may run
+  outside every `limited`, where `count` gives `NONE`.
+- `uncounted ctxt` carries no counter: steps on it are neither counted nor refused, also where a
+  counter of `ctxt` has reached its bound. A `limited` on it is bounded by its own bound only.
 - `inherit from to` puts the counters of `from` on `to`.
 
 ### Rules for callers
@@ -183,8 +199,8 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
         SOME (x, k) => (store key (x, k); SOME x)
       | NONE => NONE))
   ```
-- **Do not fork tasks that simplify inside a bounded run.** The counters are unsynchronized
-  references.
+- **Do not fork tasks that simplify on a context that carries a counter** (inside a bounded run,
+  or on the context of a meter). The counters are unsynchronized references.
 - **Do not use it in a proof of a goal stated beforehand** (`Goal.prove`): reaching the bound
   there is a failed proof. Compute first, state afterwards.
 - **Code that catches `EXCEEDED` must not retry forever.**

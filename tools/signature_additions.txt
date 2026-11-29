@@ -18,3 +18,6 @@ src/Pure/simp_steps.ML SIMP_STEPS val step
 src/Pure/simp_steps.ML SIMP_STEPS val charge
 src/Pure/simp_steps.ML SIMP_STEPS val count
 src/Pure/simp_steps.ML SIMP_STEPS val inherit
+src/Pure/simp_steps.ML SIMP_STEPS val meter
+src/Pure/simp_steps.ML SIMP_STEPS val room
+src/Pure/simp_steps.ML SIMP_STEPS val uncounted
