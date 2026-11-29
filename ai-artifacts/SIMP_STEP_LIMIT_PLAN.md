@@ -100,6 +100,27 @@ end;
 - **`inherit from to`**：把 `from` 带着的开着的计数器放到 `to` 上。用于受限的运行里面新造的 context（第 5 节）。
 - **`EXCEEDED`**：一步被拒绝时抛的异常，不带参数。它不是中断。
 
+**2026-11-29 加的三个**【作者 2026-11-29：「交给你自决了」；concept A1 定；私有树 `ff52723`，feature 仓库 `678e37e`】：
+
+```ML
+  val meter: Proof.context -> Proof.context * (unit -> int)
+  val room: Proof.context -> int option
+  val uncounted: Proof.context -> Proof.context
+```
+
+- **`room ctxt`**：`charge k ctxt` 不抛 `EXCEEDED` 的最大的 k。它是 `ctxt` 带着的、开着的、有上限的计数器里最小的"上限减去已记的数"。
+  - 下一步就要被拒绝时是 0；已有计数器到达上限之后是 -1；没有带上限的计数器时是 `NONE`。
+  - 用处：一笔 `charge` 要么全记、要么不记的时候，先问它。`concept` 的搜索缓存命中之前用它问"存下的步数记不记得进去"，记不进去就照没有缓存那样真的去搜。
+- **`meter ctxt`**：交回一个新的 context 和一个读数的函数。新 context 比 `ctxt` 多带一个没有上限的计数器（叫 meter），放在最前面。
+  - 它与同一个 context 上的别的计数器记得一样多，被拒绝的那一步也记；已有计数器到达上限之后别的不再记，它也不再记。
+  - 它从不拒绝；`room` 不看它；`count` 在这个 context 上读到的是它；`inherit` 把它一起带过去。
+  - 它从不结束：开它的那层 `limited` 结束之后，活下来的 context 上的步它照样记。
+  - 用处：量一段可能在所有 `limited` 之外跑的工作走了多少步（那里 `count` 是 `NONE`）。`concept` 的一次搜索在入口开一个，出口读数，作为缓存条目里的步数。
+- **`uncounted ctxt`**：不带任何计数器的 context，meter 也去掉。那上面的步不记也不被拒绝，哪怕 `ctxt` 的某个计数器已到达上限；在它上面开的 `limited` 只受自己的上限管。
+  - 用处：`concept` 消一个条件时的化简只记在它自己的上限上（`Concept_Type.closing_rewrite`）。它取代了"从一个由 theory 新造的 context `inherit`"那个绕法。
+- 实现上：计数器的上限成了可选的（没有上限的就是 meter）；`charge` 与 `room` 共用一个算"最小余地"的函数；`limited` 与 `meter` 共用"在开着的计数器前面加一个"。原有各项的行为不变。
+- 新的调用规矩（README 里也写了）：带着计数器的 context 上不要 fork 去化简，meter 也算——计数器是不同步的引用，并行会少记。
+
 两个例子（HOL 里，没有运行过）：
 
 ```ML
@@ -197,6 +218,7 @@ congruence rule 与 congproc 改了项的那一下也算一步：代码评审 20
 ## 4. 补丁【实现】
 
 1. **新文件 `Pure/simp_steps.ML`**，约 55 行，内容是第 2 节的结构。
+   【2026-11-29】加了 `room`、`meter`、`uncounted` 之后约 100 行；下面讲槽的话照旧成立，只是"上限"成了可选的，没有上限的计数器就是 meter，它从不结束。
    - 槽是 `Proof_Data`，值是一列步数计数器（最里层的在前），每个是"上限加一个 `int Unsynchronized.ref`"；初值是空的一列。
      初值为空的理由：受限的运行之外，context 不该带任何计数器，这样 `step` 什么都不做（保证 1）；而且 `init` 只拿到 theory，没有 N 可给。
      （初稿写的理由"否则同一个 theory 造出的 context 会共用一个 ref"是错的：`Proof_Context.init_global` 每次都重新跑各个 `init`，`Pure/context.ML:585-586`、`:612-614`。）
@@ -423,6 +445,12 @@ fun limited bound f ctxt =
     - 在约一秒的 `Timeout.apply` 里跑一个到不了上限（例如 N = 10^9）的循环，`f` 先把它的 context 存进一个 ref：出来的是 `Timeout.TIMEOUT`，不是 `NONE`；
       之后在存下的 context 上 `count` 是 `NONE`，化简不计数也不抛异常。
     - `f` 存下 context 后自己抛 `Exn.Interrupt_Break`：中断从 `limited` 出来，同样的两项检查成立。
+13. 【2026-11-29】`room`：没有计数器时是 `NONE`；一层 `limited 50` 里走 7 步前后是 50 与 43；嵌套时取各层里最小的；
+    `charge` 正好记得进 `room` 那么多、多一步就被拒绝，之后 `room` 是 -1、连 `charge 0` 也被拒绝；余地为 0 而还没有被拒绝过时 `charge 0` 记得进。
+14. 【2026-11-29】`meter`：它记自己 context 上的步、不记造它的那个 context 上的；不拒绝；`room` 不看它；在 `limited` 里先走几步再开，它只记之后的、`count` 读到的是它；
+    被拒绝的那一步它也记，一次记不下的 `charge` 在它上面留下的与在那层 `limited` 的计数器上留下的一样；开它的那层结束后它还在记；`inherit` 带着它；meter 里再开 meter。
+15. 【2026-11-29】`uncounted`：那上面的步，外层的计数器与 meter 都不记；在它上面开的 `limited` 只到自己的上限；外层已到达上限时那上面照样走得动。
+    这三条用 14 个故意写错的实现核过（把写错的结构在草稿 theory 里遮住 Pure 的，化简器换成只调 `Simp_Steps.step` 的替身），每个都被一条具名检查抓住。
 
 **探针**：
 - **补丁的开销**（是构建，要作者下令）：同一个大量用 `simp` 的 session（例如 `HOL`），机器空闲、`threads=1`，在不带这处补丁（2026-11-27 起是两处计数）的树与带的树上各构建一次，比 CPU 时间。
@@ -490,6 +518,10 @@ fun limited bound f ctxt =
     后者与作者 12:33 的话有一处出入：这些步这次并没有真走；它换来的是结果不随缓存冷热变。
     作者 13:07 已把这一处交给 fork 之前的会话自己定（当时列给他的"限步数的三处"之一）。
 11. **新的 Pure 文件**：计数的代码放新文件，`raw_simplifier.ML` 只改几行（2026-11-27 以前是三个跟踪函数，之后是 `rews` 与 `congc` 两处）。
+12. 【2026-11-29，作者：「交给你自决了」，concept A1 定】**`room`、`meter`、`uncounted`**（第 2 节末）。三处取舍：
+    - `meter` 交回 context 和读数函数，不做成"包住一个函数、结束时交回读数"的形状：搜索要在一个函数体的中间读数，也要在自己选的出口读。代价是它从不结束，活下来的 context 会一直往一个没人读的引用上记。
+    - `room` 不看 meter，`uncounted` 连 meter 一起去掉：命中缓存时消条件的步不往任何地方记，所以量搜索步数的 meter 也不该看到它们。
+    - 一次记不下的 `charge` 在 meter 上留下的与在有上限的计数器上留下的一样（"同一个 context 的计数器变化相同"这条性质不为 meter 破例）。
 
 ## 11. 实现记录（2026-11-22 16:41 至 16:57 UTC）
 
@@ -631,3 +663,5 @@ fun limited bound f ctxt =
   第 8 节的测试 1、7 记下随之改的地方（looper 那一条去掉，条件证不出的带条件规则不算步，量出的数是改写数）。
 - 2026-11-28 04:02 UTC，concept A1：代码评审（一个 Opus agent）之后：作者选 congruence rule 与 congproc 改了项也算一步；第 3 节重写成两种步与整张"拦不住的"清单；
   第 4 节补丁、升级时的核对、第 7 节、第 8 节的探针与测试、第 10 节第 2 项里讲旧做法的句子改准或标为以前的定义。
+- 2026-11-29 06:33 UTC，concept A1：记下 `room`、`meter`、`uncounted`（代码与测试在 2026-11-29 03:54 UTC 已提交：私有树 `ff52723`，feature 仓库 `678e37e`）。
+  第 2 节末加三个函数的含义与用处；第 4 节第 1 项加一句；第 8 节加测试 13 至 15；第 10 节加第 12 项。作者 2026-11-29：「交给你自决了」。
