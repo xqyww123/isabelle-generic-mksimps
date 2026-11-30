@@ -79,6 +79,7 @@ has its own premises; add the outer ones with `Simplifier.add_prems` to keep the
 
 ```ML
 exception Simp_Steps.EXCEEDED
+Simp_Steps.counting : int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
 Simp_Steps.limited : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 Simp_Steps.meter : Proof.context -> Proof.context * (unit -> int)
 Simp_Steps.step : Proof.context -> unit
@@ -146,6 +147,11 @@ result. Nested runs each have their own bound: when `limited 100` reaches its bo
 its counter. With the same `N` everywhere, a nested `limited N` never returns `NONE` itself:
 `EXCEEDED` passes through it, and the outermost one returns `NONE`.
 
+- `counting N f ctxt` runs `f` as `limited N f ctxt` does, but gives no verdict: it returns what
+  `f` gave or raised (an interrupt passes through) and what the new counter counted, `N + 1`
+  where it has reached its bound. `limited` is `counting` followed by the four cases above. Use
+  `counting` where `f` handles the refusal itself and what it then returns is wanted, which case 3
+  discards, or where the count is needed also when `f` raised.
 - `count ctxt` is the count of the innermost counter, or `NONE` where the context carries none.
   Read at the end of `f` on the context `f` received, it is what this run counted.
 - `step ctxt` counts one step, as the simplifier does.
@@ -216,6 +222,28 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   runs it starts.
 - The cost of one step: terms may grow, so `N` steps are not a bound on time or memory.
 - Rewriting outside the simplifier (`Pattern.rewrite_term`, loops of `Conv` combinators).
+
+### Counters for another kind of event
+
+```ML
+signature BOUNDED_COUNT
+functor Bounded_Count(exception EXCEEDED): BOUNDED_COUNT
+structure Simp_Steps = Bounded_Count(exception EXCEEDED)
+```
+
+The counters are not tied to the simplifier: `Simp_Steps` is one instance of the functor
+`Bounded_Count`, and the simplifier is the caller of its `step`. A package that has to bound its
+own work, counted in events of its own, makes another instance, with its own counters in the
+context and its own exception, or an exception that it has already:
+
+```ML
+structure Goal_Count = Bounded_Count(exception EXCEEDED = My_Search.STOP);
+```
+
+"How steps are counted and refused" and "Rules for callers" then hold for it with "event" in
+place of "step": `Goal_Count.step ctxt` is one event, bounded runs nest, a counter that has
+reached its bound refuses every later event while it is open. An event of one kind does not count
+on a counter of another kind, and is not refused by one.
 
 ## A simplification that starts at depth 0 again
 

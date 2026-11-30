@@ -65,19 +65,33 @@
 
 ## 2. 接口【名字已定，作者 13:24「好」；含义是本会话的设计】
 
-一个新的 Pure 文件 `Pure/simp_steps.ML`，结构 `Simp_Steps`：
+一个新的 Pure 文件 `Pure/simp_steps.ML`：一个 functor `Bounded_Count`，与它的实例、结构 `Simp_Steps`：
 
 ```ML
-signature SIMP_STEPS =
+signature BOUNDED_COUNT =
 sig
   exception EXCEEDED
+  val counting: int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
   val limited: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
+  val meter: Proof.context -> Proof.context * (unit -> int)
   val step: Proof.context -> unit
   val charge: int -> Proof.context -> unit
+  val room: Proof.context -> int option
   val count: Proof.context -> int option
   val inherit: Proof.context -> Proof.context -> Proof.context
+  val uncounted: Proof.context -> Proof.context
 end;
+
+functor Bounded_Count(exception EXCEEDED): BOUNDED_COUNT = …
+
+structure Simp_Steps = Bounded_Count(exception EXCEEDED);
 ```
+
+【2026-11-30】这份代码不再专属于 simplifier 的步数：原先的结构成了 functor 的函数体，参数是它的异常。`Simp_Steps` 各项的名字与类型都不变；原先签名的名字 `SIMP_STEPS` 没有了。
+- functor 多给一项 `counting`：受限的运行，但不下结论，交回 `f` 给了或抛了什么（中断照旧穿过）、新计数器数了多少。`limited` 建在它上面。
+  用在 `f` 自己接住了拒绝、而它之后交回的东西还要用的地方（`limited` 在那种情形交回 `NONE`）。
+- 来由：`concept_fact` 要数另一种事件（一次调用告诉搜索内核的目标）。它的计数器与这里的是同一个做法，只是事件与异常不同，所以是这个 functor 的又一个实例（`Goal_Count`，异常是搜索内核的 `STOP`）。
+- 谁定的：作者 2026-11-30 对"数目标计数器的代码放在哪里"：「交给你自决了」；concept A1 定：不复制这个文件，把它做成 functor。
 
 各项的含义：
 
@@ -219,6 +233,8 @@ congruence rule 与 congproc 改了项的那一下也算一步：代码评审 20
 
 1. **新文件 `Pure/simp_steps.ML`**，约 55 行，内容是第 2 节的结构。
    【2026-11-29】加了 `room`、`meter`、`uncounted` 之后约 100 行；下面讲槽的话照旧成立，只是"上限"成了可选的，没有上限的计数器就是 meter，它从不结束。
+   【2026-11-30】整个结构成了 functor `Bounded_Count` 的函数体（第 2 节的注），文件约 160 行。下面讲的槽，每个实例各有自己的一个：
+   槽在 functor 被应用时声明，所以两种事件的计数器互不相干，一种事件不记到另一种的计数器上。测试 theory 第 16 节钉住。
    - 槽是 `Proof_Data`，值是一列步数计数器（最里层的在前），每个是"上限加一个 `int Unsynchronized.ref`"；初值是空的一列。
      初值为空的理由：受限的运行之外，context 不该带任何计数器，这样 `step` 什么都不做（保证 1）；而且 `init` 只拿到 theory，没有 N 可给。
      （初稿写的理由"否则同一个 theory 造出的 context 会共用一个 ref"是错的：`Proof_Context.init_global` 每次都重新跑各个 `init`，`Pure/context.ML:585-586`、`:612-614`。）
@@ -391,7 +407,7 @@ fun limited bound f ctxt =
 - 本 feature 已经改 `Pure/raw_simplifier.ML`；这里改的两处在 `rewritec` 的 `rews` 与 `congc`（2026-11-27 以前是跟踪函数处），与 mksimps 处理器的改动不相邻。
 - 包里随之要改的：
   - `tools/patched_files.txt` 加 `src/Pure/simp_steps.ML` 与 `src/Pure/ROOT.ML`（照 SKILL 3.4 第 3 步重新生成）；
-  - `tools/signature_additions.txt` 按它现有的格式给 `SIMP_STEPS` 的每一项加一行；
+  - `tools/signature_additions.txt` 按它现有的格式给签名（2026-11-30 起是 `BOUNDED_COUNT`）的每一项加一行；
   - `tools/release_build.sh`、`tools/required_sessions.txt` 与许可证文件不用动（测试进现有的测试 session，见第 8 节）；
   - `README.md` 加一节，讲这个接口、第 5 节的规矩和两个例子（英文）。
 - `concept` 那边：代码进来之后，它照平常合并 base 的办法（SKILL 3.3）合并本 feature 的新头即可；它的树现在合并到的是 `94c1377`。

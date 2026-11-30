@@ -916,4 +916,52 @@ in
 end;
 \<close>
 
+
+section \<open>16. \<open>counting\<close>, and a second kind of event\<close>
+
+ML \<open>
+exception Other_Stop;
+structure Other_Count = Bounded_Count(exception EXCEEDED = Other_Stop);
+
+local
+  val ctxt = \<^context>;
+in
+  (*what f gave, and what the new counter counted*)
+  val _ =
+    check "16: counting gives the result and the count"
+      (case Simp_Steps.counting 10 (fn ctxt' => (Simp_Steps.charge 3 ctxt'; 7)) ctxt of
+        (Exn.Res 7, 3) => true
+      | _ => false);
+
+  (*what f raised; the refused event is counted once*)
+  val _ =
+    check "16: counting at the bound"
+      (case Simp_Steps.counting 2 (Simp_Steps.charge 5) ctxt of
+        (Exn.Exn Simp_Steps.EXCEEDED, 3) => true
+      | _ => false);
+
+  (*an event of one kind does not count on a counter of the other kind*)
+  val _ =
+    check "16: two kinds of events have their own counters"
+      (Simp_Steps.limited 1 (fn ctxt' =>
+          Other_Count.limited 5 (fn ctxt'' =>
+            (Other_Count.charge 4 ctxt'';
+             (Simp_Steps.count ctxt'', Other_Count.count ctxt'', Simp_Steps.room ctxt'',
+              Other_Count.room ctxt''))) ctxt') ctxt =
+        SOME (SOME (SOME 0, SOME 4, SOME 1, SOME 1)));
+
+  (*an instance over an exception that exists already refuses with that exception; under a
+    bounded run of the other kind without room, its events are counted on its own counter
+    only, and the run of the other kind is not refused*)
+  val _ =
+    check "16: an instance refuses with the exception it was given"
+      (case
+        Simp_Steps.limited 0 (fn ctxt' =>
+          Other_Count.counting 1 (Other_Count.charge 3) ctxt') ctxt
+       of
+        SOME (Exn.Exn Other_Stop, 2) => true
+      | _ => false);
+end;
+\<close>
+
 end

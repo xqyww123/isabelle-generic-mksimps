@@ -14,12 +14,13 @@ src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val reset_simp_depth
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val solver_name
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val eq_solver
 changed src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val dest_ss
-src/Pure/simp_steps.ML SIMP_STEPS exception EXCEEDED
-src/Pure/simp_steps.ML SIMP_STEPS val limited
-src/Pure/simp_steps.ML SIMP_STEPS val step
-src/Pure/simp_steps.ML SIMP_STEPS val charge
-src/Pure/simp_steps.ML SIMP_STEPS val count
-src/Pure/simp_steps.ML SIMP_STEPS val inherit
-src/Pure/simp_steps.ML SIMP_STEPS val meter
-src/Pure/simp_steps.ML SIMP_STEPS val room
-src/Pure/simp_steps.ML SIMP_STEPS val uncounted
+src/Pure/simp_steps.ML BOUNDED_COUNT exception EXCEEDED
+src/Pure/simp_steps.ML BOUNDED_COUNT val counting
+src/Pure/simp_steps.ML BOUNDED_COUNT val limited
+src/Pure/simp_steps.ML BOUNDED_COUNT val step
+src/Pure/simp_steps.ML BOUNDED_COUNT val charge
+src/Pure/simp_steps.ML BOUNDED_COUNT val count
+src/Pure/simp_steps.ML BOUNDED_COUNT val inherit
+src/Pure/simp_steps.ML BOUNDED_COUNT val meter
+src/Pure/simp_steps.ML BOUNDED_COUNT val room
+src/Pure/simp_steps.ML BOUNDED_COUNT val uncounted
