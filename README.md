@@ -87,7 +87,8 @@ Simp_Steps.charge : int -> Proof.context -> unit
 Simp_Steps.room : Proof.context -> int option
 Simp_Steps.count : Proof.context -> int option
 Simp_Steps.inherit : Proof.context -> Proof.context -> Proof.context
-Simp_Steps.uncounted : Proof.context -> Proof.context
+Simp_Steps.limited_alone : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
+Simp_Steps.counting_alone : int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
 ```
 
 `limited N f ctxt` (`N ≥ 0`) runs `f` with at most `N` simplifier steps. It gives `f` a context
@@ -168,9 +169,13 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   step included, and `count` on that context reads it. It is never closed: it keeps counting on a
   context that outlives the `limited` it was opened in. Use it to measure work that may run
   outside every `limited`, where `count` gives `NONE`.
-- `uncounted ctxt` carries no counter: steps on it are neither counted nor refused, also where a
-  counter of `ctxt` has reached its bound. A `limited` on it is bounded by its own bound only.
-- `inherit from to` puts the counters of `from` on `to`.
+- `limited_alone N f ctxt` and `counting_alone N f ctxt` are `limited` and `counting` with the new
+  counter in place of the open counters of `ctxt`, meters included: the steps of `f` count on it
+  alone, and no counter of `ctxt` counts them or ends `f`, also where one of them has reached its
+  bound. They are the only way to leave the open counters of a context: no other operation takes
+  an open counter away.
+- `inherit from to` adds the open counters of `from` that `to` lacks, in front of those of `to`;
+  none of `to` is taken away.
 
 ### Rules for callers
 

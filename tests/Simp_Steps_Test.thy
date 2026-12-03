@@ -873,46 +873,71 @@ end;
 \<close>
 
 
-section \<open>15. \<open>uncounted\<close>\<close>
+section \<open>15. Bounded runs alone: \<open>limited_alone\<close> and \<open>counting_alone\<close>; \<open>inherit\<close> adds\<close>
 
 ML \<open>
 local
   val ctxt = \<^context>;
+  val thy = \<^theory>;
+
+  (*ending, for a bounded run alone*)
+  fun ending_alone bound f ctxt =
+    (case Simp_Steps.limited_alone bound f ctxt of
+      SOME x => Returned x
+    | NONE => Reached)
+    handle Simp_Steps.EXCEEDED => Exceeded;
 in
-  (*neither the counter of the run nor the meter counts steps on the uncounted context, and
-    nothing is refused there*)
+  (*the steps of a run alone count on its counter alone: neither the counter of the run around
+    nor its meter counts them, and inside the run the context has no other counter*)
   val _ =
-    check "15: steps on an uncounted context"
+    check "15: the steps of a run alone"
       (ending 3 (fn ctxt' =>
           let
             val (ctxt'', read) = Simp_Steps.meter ctxt';
-            val free = Simp_Steps.uncounted ctxt'';
-          in
-            steps 100 free;
-            finite free;
-            (Simp_Steps.count free, Simp_Steps.room free, read (), Simp_Steps.count ctxt')
-          end) ctxt =
-        Returned (NONE, NONE, 0, SOME 0));
+            val inside =
+              ending_alone 1000 (fn alone =>
+                (steps 100 alone; (Simp_Steps.count alone, Simp_Steps.room alone))) ctxt'';
+          in (inside, read (), Simp_Steps.count ctxt') end) ctxt =
+        Returned (Returned (SOME 100, SOME 900), 0, SOME 0));
 
-  (*a bounded run on an uncounted context counts on its own counter only: it reaches its
-    bound, and the run around has counted nothing*)
+  (*a run alone reaches its own bound, and the run around has counted nothing*)
   val _ =
-    check "15: a bounded run on an uncounted context"
-      (ending 3 (fn ctxt' =>
-          (ending 10 spin (Simp_Steps.uncounted ctxt'), Simp_Steps.count ctxt')) ctxt =
+    check "15: a run alone reaches its own bound"
+      (ending 3 (fn ctxt' => (ending_alone 10 spin ctxt', Simp_Steps.count ctxt')) ctxt =
         Returned (Reached, SOME 0));
 
-  (*where the run around has reached its bound, steps on an uncounted context are still made,
-    also in a bounded run of its own*)
+  (*where the run around has reached its bound, a run alone is still made and ends by its own
+    counter*)
   val _ =
     let val seen = Unsynchronized.ref NONE in
       check "15: the run around has reached its bound"
         (is_reached (ending 3 (fn ctxt' =>
           (ignore (try (steps 10) ctxt');
-           steps 10 (Simp_Steps.uncounted ctxt');
-           nested seen 10 (steps 10) (Simp_Steps.uncounted ctxt'))) ctxt));
-      check "15: uncounted where a counter has reached its bound" (! seen = SOME (Returned ()))
+           seen := SOME (ending_alone 10 (steps 10) ctxt'))) ctxt));
+      check "15: a run alone where a counter around has reached its bound"
+        (! seen = SOME (Returned ()))
     end;
+
+  (*counting_alone gives what f gave and what its counter counted; the run around counts none
+    of it*)
+  val _ =
+    check "15: counting_alone"
+      (ending 3 (fn ctxt' =>
+          let
+            val (result, n) = Simp_Steps.counting_alone 50 (fn alone => (steps 7 alone; 1)) ctxt'
+          in (Exn.get_res result, n, Simp_Steps.count ctxt') end) ctxt =
+        Returned (SOME 1, 7, SOME 0));
+
+  (*inherit adds: a context that has an open counter of its own keeps it, and counts on those
+    of the other context too*)
+  val _ =
+    check "15: inherit adds to the open counters of a context"
+      (ending 100 (fn outer =>
+          ending 50 (fn inner =>
+            let val both = Simp_Steps.inherit outer inner
+            in steps 7 both; (Simp_Steps.count inner, Simp_Steps.count outer) end)
+            (Proof_Context.init_global thy)) ctxt =
+        Returned (Returned (SOME 7, SOME 7)));
 end;
 \<close>
 

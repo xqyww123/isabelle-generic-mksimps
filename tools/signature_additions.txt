@@ -23,4 +23,5 @@ src/Pure/simp_steps.ML BOUNDED_COUNT val count
 src/Pure/simp_steps.ML BOUNDED_COUNT val inherit
 src/Pure/simp_steps.ML BOUNDED_COUNT val meter
 src/Pure/simp_steps.ML BOUNDED_COUNT val room
-src/Pure/simp_steps.ML BOUNDED_COUNT val uncounted
+src/Pure/simp_steps.ML BOUNDED_COUNT val counting_alone
+src/Pure/simp_steps.ML BOUNDED_COUNT val limited_alone

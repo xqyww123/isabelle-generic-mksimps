@@ -20,8 +20,11 @@
 - **步数计数器**：一个 `Unsynchronized.ref`，连同它的上限。一次受限的运行有它自己的一个。
 - **上限**：一个步数计数器允许的步数 N（N ≥ 0），由调用方给。
 - **受限的运行**：经 `Simp_Steps.limited` 运行的一段 ML 代码（第 2 节）。受限的运行可以一个套一个；套在外面的叫外层，套在里面的叫里层。
+- **只在自己的上限上跑的运行**（代码里叫 bounded run alone）：经 `limited_alone` 或 `counting_alone` 运行的一段 ML 代码（第 2 节）。
+  它的新计数器顶替 context 开着的全部计数器，meter 也在内。
 - **开着的、已结束的步数计数器**：一次受限的运行开始时，它的计数器成为开着的；这次运行一结束（无论怎样结束）就成为已结束的，从此不计数、不引起拒绝。
 - **context 带着的计数器**：context 里存着一列步数计数器，最里层的在前；它们是造这个 context 时所在的各层受限运行的计数器。
+  在一次只在自己的上限上跑的运行里面，这一列从那次运行的计数器起算，外面各层的不在其中。
 - **余地**：一个开着的计数器的上限减去它已经记的步数。余地是 0 就是已经记满 N 步。
 - **一步被拒绝、计数器到达上限**：要走一步时，context 带着的开着的计数器里若有一个没有余地，或者已经到达了上限，这一步就被拒绝（抛异常 `EXCEEDED`）。
   - 若此前它们都还没有到达上限：这被拒绝的一步照样在每一个上面记一次。于是没有余地的那些记成了 N+1，这就叫**到达了上限**。
@@ -73,13 +76,14 @@ sig
   exception EXCEEDED
   val counting: int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
   val limited: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
+  val counting_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
+  val limited_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
   val meter: Proof.context -> Proof.context * (unit -> int)
   val step: Proof.context -> unit
   val charge: int -> Proof.context -> unit
   val room: Proof.context -> int option
   val count: Proof.context -> int option
   val inherit: Proof.context -> Proof.context -> Proof.context
-  val uncounted: Proof.context -> Proof.context
 end;
 
 functor Bounded_Count(exception EXCEEDED): BOUNDED_COUNT = …
@@ -111,15 +115,18 @@ structure Simp_Steps = Bounded_Count(exception EXCEEDED);
   若已经有一个开着的计数器到达了上限，它什么都不记、直接抛 `EXCEEDED`，k = 0 时也一样（那次填充的 `limited` 结束时同样会抛，上面的第 2 种情形）。用处见第 5 节"缓存"。
 - **`count ctxt`**：最里层那个开着的计数器上记的数；没有开着的计数器时是 `NONE`。这个计数器到达了上限之后，读到的是 N+1。
   在 `f` 里面、对 `f` 收到的 context 读，读到的是这一层受限的运行开始以来记的数。它也可以用来问"现在是不是在受限的运行里面"。
-- **`inherit from to`**：把 `from` 带着的开着的计数器放到 `to` 上。用于受限的运行里面新造的 context（第 5 节）。
+- **`inherit from to`**：把 `from` 带着的、`to` 没有的开着的计数器添到 `to` 自己的前面；`to` 自己的一个也不拿走。用于受限的运行里面新造的 context（第 5 节）。
+  第 5 节的用法（往一个新造的、自己没有计数器的 context 上 `inherit`）里，它得到的正是 `from` 开着的计数器。
 - **`EXCEEDED`**：一步被拒绝时抛的异常，不带参数。它不是中断。
 
-**2026-11-29 加的三个**【作者 2026-11-29：「交给你自决了」；concept A1 定；私有树 `ff52723`，feature 仓库 `678e37e`】：
+**2026-11-29 加的 `meter` 与 `room`**【作者 2026-11-29：「交给你自决了」；concept A1 定；私有树 `ff52723`，feature 仓库 `678e37e`】，
+**与 2026-12-03 的两个只在自己的上限上跑的运行**（它们取代同在 2026-11-29 加的 `uncounted`；依据见下面 `limited_alone` 一条的末尾）：
 
 ```ML
   val meter: Proof.context -> Proof.context * (unit -> int)
   val room: Proof.context -> int option
-  val uncounted: Proof.context -> Proof.context
+  val counting_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
+  val limited_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 ```
 
 - **`room ctxt`**：`charge k ctxt` 不抛 `EXCEEDED` 的最大的 k。它是 `ctxt` 带着的、开着的、有上限的计数器里最小的"上限减去已记的数"。
@@ -130,9 +137,26 @@ structure Simp_Steps = Bounded_Count(exception EXCEEDED);
   - 它从不拒绝；`room` 不看它；`count` 在这个 context 上读到的是它；`inherit` 把它一起带过去。
   - 它从不结束：开它的那层 `limited` 结束之后，活下来的 context 上的步它照样记。
   - 用处：量一段可能在所有 `limited` 之外跑的工作走了多少步（那里 `count` 是 `NONE`）。`concept` 的一次搜索在入口开一个，出口读数，作为缓存条目里的步数。
-- **`uncounted ctxt`**：不带任何计数器的 context，meter 也去掉。那上面的步不记也不被拒绝，哪怕 `ctxt` 的某个计数器已到达上限；在它上面开的 `limited` 只受自己的上限管。
-  - 用处：`concept` 消一个条件时的化简只记在它自己的上限上（`Concept_Type.closing_rewrite`）。它取代了"从一个由 theory 新造的 context `inherit`"那个绕法。
-- 实现上：计数器的上限成了可选的（没有上限的就是 meter）；`charge` 与 `room` 共用一个算"最小余地"的函数；`limited` 与 `meter` 共用"在开着的计数器前面加一个"。原有各项的行为不变。
+- **`limited_alone N f ctxt` 与 `counting_alone N f ctxt`**：就是 `limited` 与 `counting`，只是新计数器不放在 `ctxt` 开着的计数器前面，而是顶替它们，meter 也在内。
+  - `f` 收到的 context 只带这一个计数器；`ctxt` 的计数器不记 `f` 里的步，也不结束 `f`，哪怕其中一个已到达上限。
+  - 这是离开一个 context 开着的计数器的唯一办法：本设施别的操作都不拿走开着的计数器（`inherit` 只添）。
+    所以在 `limited`、`counting` 或这两个运行交给 `f` 的 context 派生出的 context 上，每一步要么记在那次运行的计数器上，
+    要么记在它里面一次 `limited_alone` 或 `counting_alone` 的计数器上。
+  - 用处（`concept`）：带上限的一次消条件（`Concept_Search.within_bounds`），与一条 fact 进查找表时在消条件的 simpset 里的那次化简
+    （`Concept_Type.closing_rewrite`），用 `limited_alone`，步数只记在自己的上限上；
+    查找 fact 的 solver 把定理化成 HHF normal form 的那次改写也用它（`Concept_Search.rewriting_alone`）。
+    不带上限的消条件不用它，步数记在它所在的那次化简开着的计数器上。
+    `concept_fact` 最外层的一次调用用 `Goal_Count.counting_alone` 开它的目标计数器（`Concept_Search.run`）。
+  - 为什么去掉 `uncounted`：它单独提供"拿走所有计数器"，不放任何东西顶替，于是写得出"哪里都不记、也没有上限"的化简。
+    `concept` 里出过：一条 fact 进上下文时启动的搜索里，不带上限的消条件把外面的计数器拿走、自己又不开，它的步数没有东西管；
+    查找 fact 的 solver 化 HHF normal form 的那次改写也曾这样哪里都不记。
+    换成这两个运行之后，用本设施的操作写不出这种化简；剩下的只有在不是派生出来的 context 上化简
+    （没有 `inherit` 的新造的 context、运行之前就拿到手的 context），那归第 5 节"哪些 context 带着这次运行的计数器"那条规矩管。
+  - 依据：裁决 `ai-artifacts/concept_step_bound_discussion_2026-11-30/ruling.md` 3.3（concept B1 2026-11-30 在作者 10:15:12 UTC 的委托之下定）；
+    作者 2026-12-03 10:19:54 UTC 对 concept B2 批了这处改动的重建，12:46:29 UTC 对 concept B1 批了提交（concept 的私有树 `5109447`），
+    13:10:43 UTC 对 concept B1 提前批了本 feature 这一侧的提交（私有树 `c1a7604`；连同测试第 15 节、README、`tools/signature_additions.txt`）。
+- 实现上：计数器的上限成了可选的（没有上限的就是 meter）；`charge` 与 `room` 共用一个算"最小余地"的函数；`limited` 与 `meter` 共用"在开着的计数器前面加一个"；
+  `limited_alone`、`counting_alone` 是 `limited`、`counting` 用在一个去掉了所有计数器的 context 上。除了 `inherit`（上面），原有各项的行为不变。
 - 新的调用规矩（README 里也写了）：带着计数器的 context 上不要 fork 去化简，meter 也算——计数器是不同步的引用，并行会少记。
 
 两个例子（HOL 里，没有运行过）：
@@ -153,6 +177,7 @@ val result: thm option option =
 接口保证的四件事（实现后各有测试，第 8 节）：
 1. **不设上限就没有变化**：context 没有开着的计数器时，`step` 立刻返回，simplifier 的结果与 stock 相同。
 2. **至多 N 步**：一次 `limited N f`，在 `f` 返回之前，在带着它的计数器的 context 上至多走 N 步；里面嵌套的 simproc、嵌套的 `limited`、`inherit` 过去的 context 上的步都算在内。
+   里面嵌套的 `limited_alone`、`counting_alone` 里的步除外：它们只记在那一次运行自己的计数器上，由它自己的上限管。
    **一个 context 带着的开着的计数器总是一起变**：每走一步各加一，被拒绝的一步也各加一，除非其中已经有一个到达了上限，那时都不加；`charge k` 加的是这样的 k 步会加的数。
    所以一个计数器上记的是：在带着它的 context 上走的与 `charge` 记的步数，再加上在那里被拒绝、而当时还没有计数器到达上限的步数（每次一）。到达了上限的计数器记的是 N+1。
 3. **一次 `limited` 结束时，只要它自己的计数器、或者交给它的那个 context 带着的某个开着的计数器到达了上限，它就不会交回 `SOME`。**
@@ -233,12 +258,15 @@ congruence rule 与 congproc 改了项的那一下也算一步：代码评审 20
 
 1. **新文件 `Pure/simp_steps.ML`**，约 55 行，内容是第 2 节的结构。
    【2026-11-29】加了 `room`、`meter`、`uncounted` 之后约 100 行；下面讲槽的话照旧成立，只是"上限"成了可选的，没有上限的计数器就是 meter，它从不结束。
-   【2026-11-30】整个结构成了 functor `Bounded_Count` 的函数体（第 2 节的注），文件约 160 行。下面讲的槽，每个实例各有自己的一个：
+   【2026-11-30】整个结构成了 functor `Bounded_Count` 的函数体（第 2 节的注），文件约 160 行。
+   【2026-12-03】`uncounted` 换成 `counting_alone` 与 `limited_alone`、`inherit` 改成"添上"之后（第 2 节末），文件约 180 行。
+   下面讲的槽，每个实例各有自己的一个：
    槽在 functor 被应用时声明，所以两种事件的计数器互不相干，一种事件不记到另一种的计数器上。测试 theory 第 16 节钉住。
    - 槽是 `Proof_Data`，值是一列步数计数器（最里层的在前），每个是"上限加一个 `int Unsynchronized.ref`"；初值是空的一列。
      初值为空的理由：受限的运行之外，context 不该带任何计数器，这样 `step` 什么都不做（保证 1）；而且 `init` 只拿到 theory，没有 N 可给。
      （初稿写的理由"否则同一个 theory 造出的 context 会共用一个 ref"是错的：`Proof_Context.init_global` 每次都重新跑各个 `init`，`Pure/context.ML:585-586`、`:612-614`。）
-   - 每一列都是从某个 context 的**开着的**计数器造出来的（`limited` 往前加一个、`inherit` 照抄），已结束的在造的时候就丢掉。
+   - 每一列都是从**开着的**计数器造出来的（`limited` 往前加一个；`inherit` 把两个 context 开着的计数器合成一列；
+     `limited_alone`、`counting_alone` 从空的一列加一个），已结束的在造的时候就丢掉。
      所以一列里的计数器不会比造它时开着的层数多；一个活得比它的各层运行都久的 context 至多带着这么多个已结束的计数器，`step` 读到它们就跳过。
    - 不放在 simpset 里：`put_simpset` 会把整个 simpset 换掉，计数器就丢了；`Proof_Data` 的槽不受它影响。
      simplifier 交给 simproc 的 context 是从自己的派生的，所以嵌套的 simproc 看得见同样的计数器。
@@ -331,6 +359,7 @@ fun limited bound f ctxt =
   - `Lazy` 值还多一层：它若在被拒绝之后求值，会把 `EXCEEDED` 永久记住（`Pure/Concurrent/lazy.ML:108`），以后每次 force 都重新抛出，而那时已经没有人接。
 - **哪些 context 带着这次运行的计数器。** `f` 要在这三种 context 上做化简：它收到的那个 context；从它派生出来的 context；
   用 `Simp_Steps.inherit ctxt' (Proof_Context.init_global thy)` 造出来的新 context，其中 `ctxt'` 是 `f` 收到的那个。
+  （在它里面一次 `limited_alone`、`counting_alone` 交给那次运行的 `f` 的 context 及其派生的除外：那上面的步只归那一次运行管，第 2 节。）
   - 从传给 `limited` 的那个 context（而不是 `f` 收到的那个）`inherit`，会漏掉这次运行自己的计数器。
   - 别的 context 都不带这次运行的计数器：没有 `inherit` 的新 context；调用之前就拿到手的 context，例如事先造好的 tactic `val tac = asm_full_simp_tac ctxt 1`。
     在它们上面走的步不受这次运行的上限管，这次运行的 `count` 也看不见。
@@ -465,8 +494,15 @@ fun limited bound f ctxt =
     `charge` 正好记得进 `room` 那么多、多一步就被拒绝，之后 `room` 是 -1、连 `charge 0` 也被拒绝；余地为 0 而还没有被拒绝过时 `charge 0` 记得进。
 14. 【2026-11-29】`meter`：它记自己 context 上的步、不记造它的那个 context 上的；不拒绝；`room` 不看它；在 `limited` 里先走几步再开，它只记之后的、`count` 读到的是它；
     被拒绝的那一步它也记，一次记不下的 `charge` 在它上面留下的与在那层 `limited` 的计数器上留下的一样；开它的那层结束后它还在记；`inherit` 带着它；meter 里再开 meter。
-15. 【2026-11-29】`uncounted`：那上面的步，外层的计数器与 meter 都不记；在它上面开的 `limited` 只到自己的上限；外层已到达上限时那上面照样走得动。
-    这三条用 14 个故意写错的实现核过（把写错的结构在草稿 theory 里遮住 Pure 的，化简器换成只调 `Simp_Steps.step` 的替身），每个都被一条具名检查抓住。
+15. 【2026-12-03，取代 2026-11-29 关于 `uncounted` 的那一条】只在自己的上限上跑的运行，与 `inherit`：
+    - `limited_alone` 里面的步，外层的计数器与 meter 都不记；在它里面 `count` 与 `room` 读到的只是它自己的计数器。
+    - 它到自己的上限时交回 `NONE`，外层什么都没有记。
+    - 外层已到达上限时，它照样跑、照自己的计数器结束。
+    - `counting_alone` 交回 `f` 给的东西与它自己数的步数，外层不记。
+    - `inherit` 是"添上"：一个自己带着开着的计数器的 context，继承之后两边的计数器都记。
+    第 13、14 条与 2026-11-29 的第 15 条当时用 14 个故意写错的实现核过（把写错的结构在草稿 theory 里遮住 Pure 的，化简器换成只调 `Simp_Steps.step` 的替身），每个都被一条具名检查抓住。
+    现在的第 15 条没有做这样的核对【作者 2026-12-03 08:13:07 UTC 对 concept C：「变异检查现在不重要，可以先不跑。先把算力让给别的 agents」；
+    08:13:56 UTC 令把这一句写进 `ai-artifacts/CONCEPT_AGENT_README.md`（第 276 行），所以它也管这里】。
 
 **探针**：
 - **补丁的开销**（是构建，要作者下令）：同一个大量用 `simp` 的 session（例如 `HOL`），机器空闲、`threads=1`，在不带这处补丁（2026-11-27 起是两处计数）的树与带的树上各构建一次，比 CPU 时间。
@@ -475,7 +511,7 @@ fun limited bound f ctxt =
 
 ## 9. 与 `concept` 的分工
 
-- **本设施给的**：第 2 节的六样东西，第 5、6 节的契约。
+- **本设施给的**：第 2 节签名里的各项，第 5、6 节的契约。
 - **`concept` 那边的**（不在本文件里定）：N 的值（类型层里的一个常数，作者定）；selector Simpset 的入口怎样用 `limited`；哪些工作整体算一次受限的运行；
   缓存的记账；到达上限后那条 fact 怎样处理；怎样告诉用户、文案。
   这些在 `ai-artifacts/concept_B_open_questions_2026-11-22/Q01_resolution_v7.md`（下称 v7；会话"concept B"名下的小组写的，14:57 写完，它那边的第七轮评审 15:18 判可以接受、附三处更正；类型层归会话"concept A1"）。
@@ -534,9 +570,12 @@ fun limited bound f ctxt =
     后者与作者 12:33 的话有一处出入：这些步这次并没有真走；它换来的是结果不随缓存冷热变。
     作者 13:07 已把这一处交给 fork 之前的会话自己定（当时列给他的"限步数的三处"之一）。
 11. **新的 Pure 文件**：计数的代码放新文件，`raw_simplifier.ML` 只改几行（2026-11-27 以前是三个跟踪函数，之后是 `rews` 与 `congc` 两处）。
-12. 【2026-11-29，作者：「交给你自决了」，concept A1 定】**`room`、`meter`、`uncounted`**（第 2 节末）。三处取舍：
+12. 【2026-11-29，作者：「交给你自决了」，concept A1 定】**`room`、`meter`，以及当时的 `uncounted`**（第 2 节末）。三处取舍：
     - `meter` 交回 context 和读数函数，不做成"包住一个函数、结束时交回读数"的形状：搜索要在一个函数体的中间读数，也要在自己选的出口读。代价是它从不结束，活下来的 context 会一直往一个没人读的引用上记。
-    - `room` 不看 meter，`uncounted` 连 meter 一起去掉：命中缓存时消条件的步不往任何地方记，所以量搜索步数的 meter 也不该看到它们。
+    - `room` 不看 meter；只在自己的上限上跑的运行连 meter 一起顶替掉
+      （2026-11-29 是 `uncounted` 连 meter 一起去掉；顶替是 concept B1 2026-11-30 在作者 10:15:12 UTC 的委托之下定的，第 2 节）：
+      带上限的消条件的步只记在它自己的上限上，别处读不到，命中缓存时也不付，所以量搜索步数的 meter 不该看到它们。
+      不带上限的消条件不离开外面的计数器，它的步记在搜索的 meter 上，命中时照付（`ai-artifacts/WITH_CONCEPT_CACHE_PLAN.md` 4.7）。
     - 一次记不下的 `charge` 在 meter 上留下的与在有上限的计数器上留下的一样（"同一个 context 的计数器变化相同"这条性质不为 meter 破例）。
 
 ## 11. 实现记录（2026-11-22 16:41 至 16:57 UTC）
