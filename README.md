@@ -15,11 +15,12 @@ theorem one step, as HOL's mksimps function does, and dispatches each part again
 `group x` also sees the `group G` inside a premise `group G ∧ x ∈ carrier G`. The rules HOL
 produces are the same as without this package.
 
-The package also carries two independent facilities for ML code: a bound on the number of
-simplifier steps (structure `Simp_Steps`) and `Simplifier.reset_simp_depth`, each described in its
-own section below.
+The package also carries two independent facilities for ML code, a bound on the number of
+simplifier steps (structure `Simp_Steps`) and `Simplifier.reset_simp_depth`, and the simplifier's
+loop detection: a cycle of rewrite steps is cut, and a term that recurs inside its own result is
+an error, where the simplifier did not end before. Each is described in its own section below.
 
-This package changes Isabelle2026 only. It has no Isar syntax.
+This package changes Isabelle2026 only. Its only Isar syntax is the option `simp_loop_detection`.
 
 ## The interface
 
@@ -249,6 +250,39 @@ structure Goal_Count = Bounded_Count(exception EXCEEDED = My_Search.STOP);
 place of "step": `Goal_Count.step ctxt` is one event, bounded runs nest, a counter that has
 reached its bound refuses every later event while it is open. An event of one kind does not count
 on a counter of another kind, and is not refused by one.
+
+## Loop detection
+
+```ML
+Raw_Simplifier.simp_loop_detection : bool Config.T  (*the option simp_loop_detection, default true*)
+```
+
+A rewrite step at a term `u` (a rule or simproc applied at the root of `u`) is *in progress* while
+the simplifier simplifies its result. A step at `u` made while a step at `u` is in progress, in the
+same call of the simplifier and under the same simpset (a premise assumed in between makes another
+simpset), starts the computation that contains it: without the detection it never ends.
+
+- If the steps from the earlier one on are all at one position, a cycle from `u` back to `u`, the
+  simplifier leaves the least of their terms, in the simpset's term order, as it is and goes on.
+  A warning lists the steps, from the term left round to it; it is shown once per call, if the
+  caller's context is visible (`Context_Position.is_really_visible`), and traced each time:
+
+  ```
+  The simplifier leaves "f a" as it is, since these rewrite steps lead back to it:
+    f a ≡ g a  (rule "fg")
+    g a ≡ f a  (rule "gf")
+  ```
+
+- Otherwise `u` recurs inside its own result, which has no normal form: an error that lists the
+  steps (`The simplifier cannot simplify "f a", since this rewrite step needs "f a" simplified
+  again:`). In a bounded run, the open `Simp_Steps` counters are filled first, so that `limited`
+  gives `NONE` as before.
+
+Beta reduction is no step, but a beta reduction at the root of a term continues its position. Not
+detected, and ending as before: terms that keep growing, recursion through conditions (each
+condition is proved by a call of its own; `simp_depth_limit` ends it), and a term that recurs only
+in a call started inside, by a simproc or the prover of conditions. Code that uses a cycle as a
+simplification that does not end, such as a test of `Simp_Steps`, sets the option to `false`.
 
 ## A simplification that starts at depth 0 again
 
