@@ -26,34 +26,44 @@ consts lc :: nat  lp :: "nat \<Rightarrow> nat"
   ly2 :: "nat \<Rightarrow> nat"  lP :: "nat set \<Rightarrow> nat set"
 
 ML \<open>
-(*Every warning goes through one dispatcher: a thread that collects warnings keeps them, and
-  they are not printed.*)
-val collectors =
-  Synchronized.var "warning collectors"
-    ([]: (Isabelle_Thread.T * string list Unsynchronized.ref) list);
-val printed = ! Private_Output.warning_fn;
-val _ =
-  Private_Output.warning_fn := (fn ss =>
-    (case AList.lookup Isabelle_Thread.equal (Synchronized.value collectors)
-        (Isabelle_Thread.self ()) of
-      SOME r => r := implode ss :: ! r
-    | NONE => printed ss));
+(*Every warning and every tracing message goes through one dispatcher: a thread that collects
+  them keeps them, and they are not printed.*)
+type collector = {warnings: string list Unsynchronized.ref, traces: string list Unsynchronized.ref};
+val collectors = Synchronized.var "message collectors" ([]: (Isabelle_Thread.T * collector) list);
+fun dispatch kind printed ss =
+  (case AList.lookup Isabelle_Thread.equal (Synchronized.value collectors)
+      (Isabelle_Thread.self ()) of
+    SOME c => let val r = kind c in r := implode ss :: ! r end
+  | NONE => printed ss);
+val _ = Private_Output.warning_fn := dispatch #warnings (! Private_Output.warning_fn);
+val _ = Private_Output.tracing_fn := dispatch #traces (! Private_Output.tracing_fn);
 
 fun content s = XML.content_of (YXML.parse_body s);
 
-(*what f gives, as a value or as the text of its error, and the warnings it prints*)
-fun collect f =
+(*what f gives, as a value or as the text of its error, the warnings and the tracing messages it
+  prints*)
+fun collect_all f =
   let
-    val r = Unsynchronized.ref [];
-    val _ = Synchronized.change collectors (cons (Isabelle_Thread.self (), r));
+    val c = {warnings = Unsynchronized.ref [], traces = Unsynchronized.ref []};
+    val _ = Synchronized.change collectors (cons (Isabelle_Thread.self (), c));
     val res = Exn.capture f ();
-    val _ = Synchronized.change collectors (filter_out (fn (_, r') => r' = r));
+    val _ = Synchronized.change collectors (filter_out (fn (_, c') => #warnings c' = #warnings c));
     val res' =
       (case res of
         Exn.Res x => Exn.Res x
       | Exn.Exn (ERROR msg) => Exn.Exn (ERROR (content msg))
       | Exn.Exn exn => Exn.reraise exn);
-  in (res', map content (rev (! r))) end;
+  in (res', map content (rev (! (#warnings c))), map content (rev (! (#traces c)))) end;
+
+fun collect f = let val (res, ws, _) = collect_all f in (res, ws) end;
+
+(*the traced texts of the loop detection among the tracing messages ts*)
+fun loop_traces ts =
+  filter (fn t =>
+    String.isSubstring "The simplifier leaves " t orelse
+    String.isSubstring "The simplifier cannot simplify " t) ts;
+
+val traced = Config.put Raw_Simplifier.simp_trace true;
 
 (*HOL_basic_ss with these rules; s: a rule made without proof*)
 fun loop_ss ths ss ctxt =
@@ -154,6 +164,17 @@ val _ =
     check_text ("through a beta at the root, entered at " ^ s) "lb (Suc 0)"
       (#1 (rewritten (Simplifier.rewrite o loop_ss [] beta) ctxt s)));
 
+(*the text is traced at each detection, the warning shown once per call*)
+val _ =
+  let
+    val (_, ws, ts) =
+      collect_all (fn () =>
+        Simplifier.rewrite (loop_ss @{thms fg gf} [] (traced ctxt)) \<^cterm>\<open>(lf a, lg a)\<close>);
+  in
+    check_showing "the pair: traced twice, one warning" (fn () => cat_lines (loop_traces ts @ ws))
+      (length (loop_traces ts) = 2 andalso length ws = 1)
+  end;
+
 (*a goal that the pair makes provable*)
 val _ =
   check "the pair: lf a = lg a is proved"
@@ -189,6 +210,18 @@ val _ =
       (#1 (bounded 150 (fn ctxt'' => Simplifier.rewrite (rec_ss ctxt'') \<^cterm>\<open>lr a\<close>) ctxt'),
         Simplifier.rewrite (loop_ss @{thms fg} [] ctxt') \<^cterm>\<open>lf a\<close>)) ctxt)
     |> (fn SOME (NONE, th) => result ctxt th = "lg a" | _ => false));
+
+(*in a bounded run, the text of the error is traced once and the run gives NONE*)
+val _ =
+  let
+    val (res, _, ts) =
+      collect_all (fn () =>
+        bounded 150 (fn ctxt' => Simplifier.rewrite (rec_ss (traced ctxt')) \<^cterm>\<open>lr a\<close>) ctxt);
+  in
+    check_showing "f x = g (f x) in a bounded run: the error traced once"
+      (fn () => cat_lines (loop_traces ts))
+      (case res of Exn.Res (NONE, _) => length (loop_traces ts) = 1 | _ => false)
+  end;
 
 (*a beta below the position does not continue it; Suc keeps the rule for lv off the body of the
   abstraction, which would recur on its own*)
@@ -330,11 +363,17 @@ local
   fun reached name ss s =
     let
       fun run ctxt' =
-        #1 (bounded 150 (fn ctxt'' =>
-          Simplifier.rewrite (loop_ss [] ss ctxt'') (Thm.cterm_of ctxt (read_term ctxt s))) ctxt');
+        collect_all (fn () =>
+          #1 (bounded 150 (fn ctxt'' =>
+            Simplifier.rewrite (loop_ss [] ss ctxt'') (Thm.cterm_of ctxt (read_term ctxt s)))
+            (traced ctxt')));
+      val (res, _, ts) = run ctxt;
     in
-      check (name ^ ": the bound") (is_none (run ctxt));
-      check (name ^ ": the bound, also without the detection") (is_none (run (off ctxt)))
+      check (name ^ ": the bound") (case res of Exn.Res NONE => true | _ => false);
+      check_showing (name ^ ": nothing detected") (fn () => cat_lines (loop_traces ts))
+        (null (loop_traces ts));
+      check (name ^ ": the bound, also without the detection")
+        (case #1 (run (off ctxt)) of Exn.Res NONE => true | _ => false)
     end;
 in
 
@@ -346,10 +385,17 @@ val _ =
 val _ =
   same "the same step twice, not one inside the other"
     (Simplifier.rewrite o loop_ss [] ["lf3 ?x = lg3 ?x"]) "(lf3 a, lf3 a)";
+(*the term in progress is in a branch of if, which the weak congruence rule does not enter*)
 val _ =
-  same "a cycle under a weak congruence rule is not visited"
-    (Simplifier.rewrite o Simplifier.add_cong @{thm if_weak_cong} o loop_ss @{thms fg gf} [])
-    "if C then lf a else lg a";
+  let
+    val conv =
+      Simplifier.rewrite o Simplifier.add_cong @{thm if_weak_cong} o
+        loop_ss [] ["lf3 ?x = (if lok ?x then 0 else lf3 ?x)"];
+  in
+    same "a recursion under a weak congruence rule" conv "lf3 a";
+    check_text "a recursion under a weak congruence rule: unfolded once"
+      "if lok a then 0 else lf3 a" (#1 (rewritten conv ctxt "lf3 a"))
+  end;
 
 (*without the detection a cycle runs to the bound*)
 val _ =

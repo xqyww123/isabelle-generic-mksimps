@@ -281,7 +281,8 @@ simpset), starts the computation that contains it: without the detection it neve
 Beta reduction is no step, but a beta reduction at the root of a term continues its position. Not
 detected, and ending as before: terms that keep growing, recursion through conditions (each
 condition is proved by a call of its own; `simp_depth_limit` ends it), and a term that recurs only
-in a call started inside, by a simproc or the prover of conditions. Code that uses a cycle as a
+in a call started inside: by a simproc, or by the prover of conditions and congruence premises (in
+HOL, for example, the condition of `if` under `if_weak_cong`). Code that uses a cycle as a
 simplification that does not end, such as a test of `Simp_Steps`, sets the option to `false`.
 
 ## A simplification that starts at depth 0 again
