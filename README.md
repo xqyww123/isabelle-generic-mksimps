@@ -265,7 +265,10 @@ simpset), starts the computation that contains it: without the detection it neve
 - If the steps from the earlier one on are all at one position, a cycle from `u` back to `u`, the
   simplifier leaves the least of their terms, in the simpset's term order, as it is and goes on.
   A warning lists the steps, from the term left round to it; it is shown once per call, if the
-  caller's context is visible (`Context_Position.is_really_visible`), and traced each time:
+  caller's context is visible (`Context_Position.is_really_visible`), and traced each time. A call
+  started inside a simplification (the proof of a condition or of a congruence premise, a simproc)
+  has the simplifier's invisible context as its caller, so a cycle met there is only traced. Steps
+  at subterms are not listed:
 
   ```
   The simplifier leaves "f a" as it is, since these rewrite steps lead back to it:
