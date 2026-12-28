@@ -711,6 +711,156 @@ end
 \<close>
 
 
+section \<open>Rules that a simpset leaves out\<close>
+
+text \<open>A rule that one of its own conditions gives already, such as \<open>P ?x \<Longrightarrow> P ?x \<equiv> True\<close>: to prove the
+  condition the simplifier would meet the rule again, down to \<open>simp_depth_limit\<close>.  And a rule with
+  equal sides.  The dispatch gives both as before.\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  val hol_mksimps = Simplifier.set_mksimps (Simpdata.mksimps Simpdata.mksimps_pairs);
+  val hol_slot_empty = hol_mksimps (Simplifier.empty_simpset ctxt);
+
+  (*no rule is taken; with the rules that the dispatch gives, as in baseline_hol*)
+  val none_taken =
+   [("P ?x \<Longrightarrow> P ?x", ["P ?x1 \<Longrightarrow> P ?x1 \<equiv> True"]),
+    ("R ?x \<Longrightarrow> P ?x \<Longrightarrow> P ?x", ["R ?x1 \<Longrightarrow> P ?x1 \<Longrightarrow> P ?x1 \<equiv> True"]),
+    ("P ?x \<Longrightarrow> R ?x \<Longrightarrow> P ?x", ["P ?x1 \<Longrightarrow> R ?x1 \<Longrightarrow> P ?x1 \<equiv> True"]),
+    ("\<not> P ?x \<Longrightarrow> \<not> P ?x", ["\<not> P ?x1 \<Longrightarrow> P ?x1 \<equiv> False"]),
+    ("f ?x = ?y \<Longrightarrow> f ?x = ?y", ["f ?x1 = ?y \<Longrightarrow> f ?x1 \<equiv> ?y"]),
+    ("f ?x \<equiv> ?y \<Longrightarrow> f ?x \<equiv> ?y", ["f ?x \<equiv> ?y \<Longrightarrow> f ?x \<equiv> ?y"]),
+    ("\<And>x. P x \<Longrightarrow> P x", ["P ?x1 \<Longrightarrow> P ?x1 \<equiv> True"]),
+    ("P a \<and> R b \<Longrightarrow> P a \<and> R b",
+      ["P a \<and> R b \<Longrightarrow> P a \<equiv> True", "P a \<and> R b \<Longrightarrow> R b \<equiv> True"]),
+    ("(\<forall>y. P (f y)) \<Longrightarrow> (\<forall>z. P (f z))", ["(\<forall>y. P (f y)) \<Longrightarrow> P (f ?x1) \<equiv> True"]),
+    ("(\<forall>y z. R z \<longrightarrow> P y) \<longrightarrow> (\<forall>y z. R z \<longrightarrow> P y)",
+      ["(\<forall>y z. R z \<longrightarrow> P y) \<Longrightarrow> R ?x3 \<Longrightarrow> P ?xa3 \<equiv> True"]),
+    ("(\<And>x. P x \<Longrightarrow> Q x) \<Longrightarrow> P ?x \<Longrightarrow> Q ?x",
+      ["(\<And>x. P x \<Longrightarrow> Q x) \<Longrightarrow> P ?x1 \<Longrightarrow> Q ?x1 \<equiv> True"]),
+    ("(\<And>x y. R x \<Longrightarrow> P y) \<Longrightarrow> R ?x \<Longrightarrow> P ?y",
+      ["(\<And>x y. R x \<Longrightarrow> P y) \<Longrightarrow> R ?x1 \<Longrightarrow> P ?y1 \<equiv> True"]),
+    ("P ?x \<longrightarrow> P ?x", ["P ?x2 \<Longrightarrow> P ?x2 \<equiv> True"]),
+    ("\<forall>x. R x \<longrightarrow> P x \<longrightarrow> P x", ["R ?x3 \<Longrightarrow> P ?x3 \<Longrightarrow> P ?x3 \<equiv> True"]),
+    ("\<forall>x\<in>S. P x \<longrightarrow> P x", ["?x2 \<in> S \<Longrightarrow> P ?x2 \<Longrightarrow> P ?x2 \<equiv> True"]),
+    ("P a \<and> R b \<Longrightarrow> P a", ["P a \<and> R b \<Longrightarrow> P a \<equiv> True"]),
+    ("f a = f a", ["f a \<equiv> f a"]),
+    ("R ?x \<Longrightarrow> f ?x = f ?x", ["R ?x1 \<Longrightarrow> f ?x1 \<equiv> f ?x1"])];
+  (*the rules taken*)
+  val taken =
+   [("(P a \<longrightarrow> P a) \<and> (R b \<longrightarrow> Q b)", ["R b \<Longrightarrow> Q b \<equiv> True"]),
+    ("f a = f a \<and> R b", ["R b \<equiv> True"]),
+    ("P ?y \<Longrightarrow> P ?x", ["P ?y1 \<Longrightarrow> P ?x1 \<equiv> True"]),
+    ("(P a \<Longrightarrow> P a) \<Longrightarrow> R b", ["(P a \<Longrightarrow> P a) \<Longrightarrow> R b \<equiv> True"]),
+    ("(\<forall>x. P x) \<Longrightarrow> P a", ["(\<forall>x. P x) \<Longrightarrow> P a \<equiv> True"]),
+    ("(\<And>x. P x) \<Longrightarrow> P a", ["(\<And>x. P x) \<Longrightarrow> P a \<equiv> True"]),
+    ("(R a \<longrightarrow> P a) \<Longrightarrow> P a", ["(R a \<longrightarrow> P a) \<Longrightarrow> P a \<equiv> True"]),
+    ("P (f a) \<Longrightarrow> f a = b", ["P (f a) \<Longrightarrow> f a \<equiv> b"]),
+    ("f ?x = f ?y", ["(f ?x3 = f ?y3) \<equiv> True"]),
+    ("(?x::nat) = ?x", ["((?A1::nat) = ?A1) \<equiv> True"])];
+  (*the rules taken by flip_simps, which tests the flipped rule*)
+  val flipped =
+   [("f ?x = c \<Longrightarrow> c = f ?x", []),
+    ("f ?x = ?y \<Longrightarrow> ?y = f ?x", []),
+    ("f a = b \<and> R b \<longrightarrow> b = f a", []),
+    ("(f a = b \<longrightarrow> b = f a) \<and> f b = a", ["a \<equiv> f b"]),
+    ("f a = b \<Longrightarrow> f a = b", ["f a = b \<Longrightarrow> b \<equiv> f a"]),
+    ("f a = f a", [])];
+
+  fun rules_in ctxt' = map (Thm.prop_of o #2) (Simplifier.dest_simps (Simplifier.simpset_of ctxt'));
+  fun taken_by ctxt' s = rules_in (Simplifier.add_simps [mk_thm ctxt s] ctxt');
+
+  (*the rules that asm_rewrite takes of the premises of s, seen by a simproc at P d*)
+  fun assumed s =
+    let
+      val seen = Synchronized.var "rules" NONE;
+      val look = Simplifier.make_simproc ctxt
+        {name = "look", kind = Simplifier.Simproc, lhss = [\<^term>\<open>P d\<close>], identifier = [],
+         proc = fn _ => fn ctxt' => fn _ =>
+          (Synchronized.change seen (K (SOME (rules_in ctxt'))); NONE)};
+      val ctxt' = Simplifier.clear_simpset ctxt |> Simplifier.add_proc look;
+      val _ = Simplifier.asm_rewrite ctxt' (Thm.cterm_of ctxt (Syntax.read_prop ctxt s));
+    in the (Synchronized.value seen) end;
+
+  val self = mk_thm ctxt "P ?x \<Longrightarrow> P ?x";
+  val recording =
+    ctxt |> add_handler "test.P" {patterns = [\<^prop>\<open>P x\<close>], priority = 5, kept = true}
+      record_and_default_rules;
+in
+  val _ = check_baseline "left out, the dispatch" ctxt ctxt none_taken;
+  val _ =
+    none_taken |> List.app (fn (s, _) =>
+      let val th = mk_thm ctxt s in
+        check ("left out, add_simps: " ^ s) (null (simpset_rules ctxt [th]));
+        check ("left out, mk_rrules: " ^ s) (null (Raw_Simplifier.mk_rrules ctxt th))
+      end);
+  val _ =
+    taken |> List.app (fn (s, expected) =>
+      let val got = simpset_rules ctxt [mk_thm ctxt s] in
+        check_showing ("taken, add_simps: " ^ s) (fn () => commas (map (plain ctxt) got))
+          (eq_prop_sets (got, map (read_prop ctxt) expected))
+      end);
+  val _ =
+    flipped |> List.app (fn (s, expected) =>
+      check_props ("flip_simps: " ^ s) ctxt
+        (rules_in (Simplifier.flip_simps [mk_thm ctxt s] (Simplifier.clear_simpset ctxt)),
+          expected));
+  val _ = check_props "taken: a hypothesis is no condition" ctxt
+    (simpset_rules ctxt [assume_prop ctxt "P a"], ["P a \<equiv> True"]);
+  val _ = check "left out: a rule made beforehand"
+    (null (simpset_rules ctxt (Simplifier.mksimps ctxt self)));
+  (*Pure's mksimps function makes no rule of P ?x \<Longrightarrow> P ?x, so under it a simpset takes this rule*)
+  val _ = check "left out, del_simps: nothing is removed"
+    (length (rules_in
+      (Simplifier.empty_simpset ctxt
+        |> Simplifier.add_simps (Simplifier.mksimps ctxt self)
+        |> hol_mksimps
+        |> Simplifier.del_simps [self])) = 1);
+
+  val _ = check "left out: an assumed premise" (null (assumed "(R a \<Longrightarrow> P a \<Longrightarrow> P a) \<Longrightarrow> P d"));
+  val _ = check "left out: a part of an assumed premise" (null (assumed "(P a \<longrightarrow> P a) \<Longrightarrow> P d"));
+  val _ = check_props "taken: another assumed premise" ctxt
+    (assumed "(R a \<Longrightarrow> P a) \<Longrightarrow> P d", ["R a \<Longrightarrow> P a \<equiv> True"]);
+  val _ = check_firings "left out: assumed premise in prems_of, context changes of the calls on A \<Longrightarrow> A dropped" ctxt
+    (#1 (observe ctxt Simplifier.asm_rewrite [] [] "(R a \<Longrightarrow> P a \<Longrightarrow> P a) \<Longrightarrow> P d"),
+      [("P d", [("R a \<Longrightarrow> P a \<Longrightarrow> P a", true)], ["R a \<Longrightarrow> P a \<Longrightarrow> P a"])]);
+
+  val _ = check_props "the handlers are called on A \<Longrightarrow> A for each condition A of a rule" ctxt
+    (call_props (calls_of (fn ctxt' => simpset_rules ctxt' [mk_thm ctxt "P a \<Longrightarrow> P b \<Longrightarrow> Q c"]) recording),
+      ["P a \<Longrightarrow> P a", "P b \<Longrightarrow> P b"]);
+
+  val _ = check "without handlers: the whole theorem, and a part that the mksimps function makes"
+    (null (taken_by hol_slot_empty "P ?x \<Longrightarrow> P ?x") andalso
+      null (taken_by hol_slot_empty "P a \<longrightarrow> P a") andalso
+      length (taken_by hol_slot_empty "R a \<longrightarrow> P a") = 1);
+  (*like FOL's mksimps function, which raises THM where it makes no rule*)
+  val raising =
+    Simplifier.empty_simpset ctxt
+    |> Simplifier.set_mksimps (fn ctxt' => fn th => [Variable.gen_all ctxt' th RS @{thm Eq_TrueI}]);
+  val _ = check "taken: a condition on which the mksimps function raises an exception"
+    (length (taken_by raising "(P a &&& R b) \<Longrightarrow> Q a") = 1);
+  val _ = check "Pure's mksimps function"
+    (null (taken_by (Simplifier.empty_simpset ctxt) "f a \<equiv> b \<Longrightarrow> f a \<equiv> b") andalso
+      length (taken_by (Simplifier.empty_simpset ctxt) "R a \<Longrightarrow> f a \<equiv> b") = 1);
+end
+\<close>
+
+text \<open>\<open>subst\<close> takes its rules by \<open>mksimps\<close>: with \<open>asm_rl [of "l = r"]\<close> it replaces \<open>l\<close> by \<open>r\<close> and
+  leaves \<open>l = r\<close> as a goal.\<close>
+
+notepad
+begin
+  fix a b :: nat
+  assume eq: "a = b" and Rb: "R b"
+  have "R a"
+  proof (subst asm_rl [of "a = b"])
+    show "a = b" by (fact eq)
+    show "R b" by (fact Rb)
+  qed
+end
+
+
 section \<open>The simp depth is reset\<close>
 
 text \<open>A simplification started inside another one goes on from its depth: at depth 2 under

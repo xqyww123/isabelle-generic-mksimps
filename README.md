@@ -18,7 +18,8 @@ produces are the same as without this package.
 The package also carries two independent facilities for ML code, a bound on the number of
 simplifier steps (structure `Simp_Steps`) and `Simplifier.reset_simp_depth`, and the simplifier's
 loop detection: a cycle of rewrite steps is cut, and a term that recurs inside its own result is
-an error, where the simplifier did not end before. Each is described in its own section below.
+an error, where the simplifier did not end before. And a simpset leaves out rewrite rules that say
+nothing, such as those of `A ⟹ A` and `t = t`. Each is described in its own section below.
 
 This package changes Isabelle2026 only. Its only Isar syntax is the option `simp_loop_detection`.
 
@@ -287,6 +288,40 @@ condition is proved by a call of its own; `simp_depth_limit` ends it), and a ter
 in a call started inside: by a simproc, or by the prover of conditions and congruence premises (in
 HOL, for example, the condition of `if` under `if_weak_cong`). Code that uses a cycle as a
 simplification that does not end, such as a test of `Simp_Steps`, sets the option to `false`.
+
+## Rules that a simpset leaves out
+
+A simpset does not take two kinds of rewrite rules. Nothing is printed.
+
+**A rule that one of its own conditions gives already.** `A ⟹ A` gives the rule `A ⟹ A ≡ True`,
+which adds nothing to its condition `A`. To prove the condition, the simplifier would meet the rule
+again, and so on, 40 calls deep until `simp_depth_limit` ends it. In one measurement such a rule
+made the simplification of `Q (P a)` take 5.6 ms in place of 0.025 ms. These theorems come up as
+instances of general ones, for example of "the value of a homomorphism is in the carrier" at the
+identity: `?x ∈ carrier G ⟹ ?x ∈ carrier G`.
+
+The test: for each condition `A` of a rule, the simplifier makes the rules of the theorem `A ⟹ A`,
+by the same handlers and mksimps function. The rule is left out if it is among them, up to the names
+of schematic variables and further conditions of the rule. So in HOL the rules of `A ⟶ A`,
+`∀x. A x ⟶ A x`, `∀x∈S. A x ⟶ A x` and `A ∧ B ⟹ A` are left out, and `(A ⟶ A) ∧ D` gives those of
+`D` only. `(∀x. A x) ⟹ A a` is taken, since `∀x. A x` gives `A ?x ≡ True`, another rule. Not
+recognised is what mksimps does not split: `x ∈ S ∩ T ⟹ x ∈ S` is taken.
+
+**A rule with equal sides**, `t ≡ t` with or without conditions. It would keep later rules and
+simprocs from the terms that it matches. `?x = ?x` still gives `(?x = ?x) ≡ True`.
+
+Both hold wherever the simplifier takes rules for a simpset: `[simp]`, `simp add:`, `simp del:` (which
+then removes nothing), `simp flip:`, `add_simps` and its relatives, `Simplifier.mk_rrules`, and a
+premise the simplifier assumes. `simp flip:` tests the flipped rule: `f ?x = c ⟹ c = f ?x` gives
+none. `Simplifier.mksimps` and `mksimps_context` give all rules, as before. A tool that applies a
+rule without proving its conditions can use them: `subst asm_rl [of "l = r"]` replaces `l` by `r` and
+leaves `l = r` as a goal, a way of writing found in HOL-Analysis and the AFP.
+
+One effect besides the time is gone. Where a solver proves the condition, after those nested calls,
+and no other rule or simproc rewrites the left side, a rule of the first kind did rewrite: for
+`a b c :: 'a::order`, with `asm_rl [of "a ≤ c"]` as a simp rule, `a ≤ c` became `True` under the
+premises `a ≤ b` and `b ≤ c`. Give the simplifier a rule that says something in its place, here
+`order_trans [of a b c]`.
 
 ## A simplification that starts at depth 0 again
 

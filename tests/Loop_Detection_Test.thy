@@ -13,7 +13,7 @@ definition lg :: "nat \<Rightarrow> nat" where "lg x = 0"
 
 lemma fg: "lf x = lg x" and gf: "lg x = lf x" by (simp_all add: lf_def lg_def)
 
-consts lc :: nat  lp :: "nat \<Rightarrow> nat"
+consts lp :: "nat \<Rightarrow> nat"
   lh0 :: "nat \<Rightarrow> nat"  lh1 :: "nat \<Rightarrow> nat"  lh2 :: "nat \<Rightarrow> nat"  lh3 :: "nat \<Rightarrow> nat"
   lb :: "nat \<Rightarrow> nat"  lhh :: "nat \<Rightarrow> nat"  lkk :: "nat \<Rightarrow> nat \<Rightarrow> nat"
   lr :: "nat \<Rightarrow> nat"  lq :: "nat \<Rightarrow> nat"
@@ -134,12 +134,12 @@ val _ =
       Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>(lf a, lg a)\<close>) ctxt))))
       = 6);
 
-(*a rule that rewrites a term to itself, and a simproc that does*)
+(*a rule that rewrites a term to itself, and a simproc that does; a simpset takes no rule c = c*)
 val _ =
-  check_texts "c = c: left, one step"
-    ["lc", "The simplifier leaves lc as it is, since this rewrite step leads back to it:\n\
-      \  lc \<equiv> lc"]
-    (op :: (rewritten (Simplifier.rewrite o loop_ss [] ["lc = lc"]) ctxt "lc"));
+  check_texts "p ?x = p a, at p a: left, one step"
+    ["lp a", "The simplifier leaves \"lp a\" as it is, since this rewrite step leads back to it:\n\
+      \  lp a \<equiv> lp a"]
+    (op :: (rewritten (Simplifier.rewrite o loop_ss [] ["lp ?x = lp a"]) ctxt "lp a"));
 val same =
   Simplifier.make_simproc ctxt
    {name = "same", kind = Simplifier.Simproc, lhss = [\<^term>\<open>lp x\<close>],

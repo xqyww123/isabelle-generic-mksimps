@@ -112,6 +112,10 @@ HOL 现在的槽位内部就是这个形状，只是写死的【读源码】：`
 3. 存放在 simpset 里，和槽位分开：别人调 `set_mksimps` 不会顶掉它；不同的 simpset（系统的、concept 的 selector Simpset）各有各的一份。
 4. 两个 simpset 合并时不出重复：每条登记要有身份。作者第三批定为名字（4.1）。
 5. 表为空时，行为与现在逐字相同。simplifier 处理前提的核心代码不改（4.4），所以这一条照字面成立。
+   - 这一条说的是处理器的分派。simpset 另外丢掉两类规则，与分派无关，表为空时也丢【已定：作者 2026-12-28】：
+     - 自己的某个条件单独就能给出的规则，如 `A ⟹ A ≡ True`；
+     - 两边相同的规则 `t ≡ t`。
+   - 判据、例外和代价见 README 的 "Rules that a simpset leaves out" 一节。
 6. 通用：Pure 不认识 concept，也不认识任何 object logic。后半是我加的引申，作者第十批「第 8 节按建议」批准；它本来也由加载顺序决定（`raw_simplifier.ML` 在 `Pure/ROOT.ML:204` 编译，`Isar/object_logic.ML` 在 `:232`）。
 
 ## 4. 设计
@@ -211,6 +215,12 @@ fun extract_rews {sym} thm ctxt =
 - **显式加规则**：`add_simps`、`add_flipped_simps`、`del_simps`（`comb_simps`，`:620-624`）和 `mk_rrules`（`:609-613`）。这条路径只取规则、丢掉返回的上下文（今天对槽位也是如此）。处理器在这里也会被调用，规则生效，对上下文的改动不生效。`del_simps` 走同一条路，所以加进去的和删掉的是同一组规则。
 
 **公开函数 `mksimps ctxt thm`**（`:828`，现在是"调槽位、丢掉上下文"）也走分派（第 8 节，第十批批准），改为 `#1 (mksimps_context thm ctxt)`。理由：它的调用者要的就是"simp 会用的规则"。发行版里有 `Pure/Tools/find_theorems.ML:213`、`HOL/Library/rewrite.ML:61`、`Tools/eqsubst.ML:55`、`Tools/Code/code_runtime.ML:350`；AFP 与本项目里还有约十几处，其中 phi-system 的 `guard_cache.ML:200-207`、`rule_generation.ML:321-324` 明说要"和普通 simp 声明一样的规则"。不走分派，一旦有别的处理器，这些调用者就和 simp 不一致。
+
+`mksimps` 给出的规则与 simp 实际用的有一处差别【已定：作者 2026-12-28】：
+
+- simpset 会丢掉两类规则（第 3 节第 5 条），`mksimps` 和 `mksimps_context` 照旧全部给出。
+- 原因是 `subst`（`Tools/eqsubst.ML`）经 `mksimps` 取规则，用规则时不证条件，把条件留作目标。`subst asm_rl [of "l = r"]` 靠规则 `l = r ⟹ l ≡ r` 把 `l` 换成 `r`；HOL-Analysis 和 AFP 里有这种写法。
+- 所以丢弃放在 `extract_rews` 里、分派之后：加规则、删规则、翻转规则和收前提都经过它，`mksimps` 不经过。`t ≡ t` 在 `mk_rrule` 里丢，因为 `?x = ?x` 在那里先变成有用的 `(?x = ?x) ≡ True`。
 
 **登记的可见范围【实测，评审 M4】。** 处理器在收前提时写进上下文的东西，在这条前提所在的整个蕴含里都看得见。顺序模式下这正好是前提的作用域。乱序模式下多出三个时刻：
 
