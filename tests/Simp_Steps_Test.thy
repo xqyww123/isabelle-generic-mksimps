@@ -1,5 +1,6 @@
-(* Checks of the bound on simplifier steps (structure Simp_Steps).  The numbers are those of
-   section 8 of ai-artifacts/SIMP_STEP_LIMIT_PLAN.md.  Any failing check fails the build. *)
+(* Checks of the bounds on simplifier steps and calls (structures Simp_Steps, Simp_Calls).  The
+   numbers are those of section 8 of ai-artifacts/SIMP_STEP_LIMIT_PLAN.md; section 17 checks its
+   section 13.  Any failing check fails the build. *)
 
 theory Simp_Steps_Test
   imports Generic_Mksimps_Test_Base
@@ -990,6 +991,171 @@ in
        of
         SOME (Exn.Exn Other_Stop, 2) => true
       | _ => false);
+end;
+\<close>
+
+
+section \<open>17. The calls of the simplifier: \<open>Simp_Calls\<close>\<close>
+
+definition lev :: "nat \<Rightarrow> bool" where "lev n \<longleftrightarrow> True"
+definition ends :: bool where "ends \<longleftrightarrow> True"
+consts link1 :: "nat \<Rightarrow> bool"  link2 :: "nat \<Rightarrow> nat \<Rightarrow> bool"  link3 :: "nat \<Rightarrow> nat \<Rightarrow> bool"
+
+lemma lev_1: "lev n \<Longrightarrow> never n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
+lemma lev_2: "lev n \<Longrightarrow> g n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
+lemma chain: "link1 x \<Longrightarrow> link2 x y \<Longrightarrow> link3 y z \<Longrightarrow> never 0 \<Longrightarrow> ends"
+  by (simp add: ends_def)
+lemma split_ping_zero: "(if x = 0 then ok x else ok x) \<Longrightarrow> ping x = 0" by (simp add: ping_def)
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  val ct = \<^cterm>\<open>ping n\<close>;
+
+  (*f with meters for calls and steps: what it gave, the counts, the events*)
+  fun metered f =
+    let
+      val (ctxt1, calls) = Simp_Calls.meter ctxt;
+      val (ctxt2, steps) = Simp_Steps.meter ctxt1;
+      val (x, events) = Events.logged f ctxt2;
+    in (x, calls (), steps (), events) end;
+
+  fun runs events = length (filter (fn e => e = "run") events);
+
+  (*each call counts, and nothing else does: the count is also the number of runs traced*)
+  fun calls_exactly k name f =
+    let val (x, n, _, events) = metered f in
+      check_showing ("17: " ^ string_of_int k ^ " calls: " ^ name)
+        (fn () => string_of_int n ^ " calls, events: " ^ commas events)
+        (n = k andalso runs events = k);
+      x
+    end;
+
+  fun rewrite_by ths ct ctxt' = Simplifier.rewrite (basic_ss ths ctxt') ct;
+  fun simp_goal ss goal ctxt' = the (SINGLE (asm_full_simp_tac (ss ctxt') 1) (Goal.init goal));
+  val split_if = Splitter.add_split @{thm if_split};
+
+  (*two rules for each level, whose conditions fail*)
+  fun levels n =
+    rewrite_by @{thms lev_1 lev_2} (Thm.cterm_of ctxt (\<^term>\<open>lev\<close> $ HOLogic.mk_nat n));
+
+  (*one rule, k solutions for each of its first three conditions, none for the last one*)
+  fun links k ctxt' =
+    let
+      val ns = map (HOLogic.mk_number \<^Type>\<open>nat\<close>) (1 upto k);
+      val facts =
+        map (fn n => \<^term>\<open>link1\<close> $ n) ns @
+        map_product (fn m => fn n => \<^term>\<open>link2\<close> $ m $ n) ns ns @
+        map_product (fn m => fn n => \<^term>\<open>link3\<close> $ m $ n) ns ns;
+      val prems = map (Thm.assume o Thm.cterm_of ctxt' o HOLogic.mk_Trueprop) facts;
+    in
+      Simplifier.rewrite (basic_ss @{thms chain} ctxt' |> Simplifier.add_prems prems)
+        \<^cterm>\<open>ends\<close>
+    end;
+
+  (*a looper that gives back its subgoal: nothing ends it but the bound*)
+  fun looping ctxt' =
+    simp_goal (basic_ss [] #> Simplifier.set_loop (fn ctxt'' => resolve_tac ctxt'' [asm_rl]))
+      \<^cprop>\<open>never n\<close> ctxt';
+
+  (*both bounds at once, on counters of their own*)
+  fun limited_both n m f ctxt' =
+    Simp_Steps.limited_alone n (Simp_Calls.limited_alone m f) ctxt' |> Option.join;
+in
+  (*what counts as a call*)
+  val _ = calls_exactly 1 "a rewrite" (rewrite_by @{thms ping_zero} ct);
+  val _ =
+    calls_exactly 1 "a goal with premises"
+      (simp_goal (basic_ss []) \<^cprop>\<open>a = b \<Longrightarrow> ok b \<Longrightarrow> never a\<close>);
+  val _ =
+    calls_exactly 3 "a goal of which the looper makes two subgoals"
+      (simp_goal
+        (basic_ss [] #> Simplifier.set_loop (fn ctxt' => resolve_tac ctxt' @{thms conjI}))
+        \<^cprop>\<open>never n \<and> never m\<close>);
+  val _ = calls_exactly 2 "a condition that is proved" (rewrite_by @{thms ok ok_ping_zero} ct);
+  val _ = calls_exactly 2 "a condition that fails" (rewrite_by @{thms ok_ping_zero} ct);
+  val _ =
+    calls_exactly 2 "a condition that a premise closes"
+      (fn ctxt' =>
+        Simplifier.rewrite
+          (basic_ss @{thms ok_ping_zero} ctxt' |> Simplifier.add_prems @{thms ok}) ct);
+  val _ =
+    calls_exactly 3 "a condition that the looper splits"
+      (fn ctxt' =>
+        Simplifier.rewrite (basic_ss @{thms simp_thms ok split_ping_zero} ctxt' |> split_if) ct)
+    |> (fn eq => check "17: the split condition is proved" (not (Thm.is_reflexive eq)));
+  val _ =
+    calls_exactly 2 "a premise of a congruence rule"
+      (fn ctxt' =>
+        Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_cong @{thm if_weak_cong})
+          \<^cterm>\<open>if ok n then m else n\<close>);
+  val _ =
+    let
+      val nested = rewrite_by [] \<^cterm>\<open>pong n\<close>;
+      val simproc =
+        Simplifier.make_simproc ctxt
+         {name = "nested", kind = Simplifier.Simproc, lhss = [\<^term>\<open>ping x\<close>],
+          proc = fn _ => fn ctxt' => fn _ => (nested ctxt'; NONE), identifier = []};
+      val solver =
+        Simplifier.mk_solver "nested" (fn ctxt' => fn _ => fn st => (nested ctxt'; no_tac st));
+      val add_nested_handler =
+        add_handler "nested" {patterns = [\<^prop>\<open>ok x\<close>], priority = 0, kept = true}
+          (fn ctxt' => fn _ => (nested ctxt'; NONE));
+    in
+      calls_exactly 2 "a simplification that a simproc starts"
+        (fn ctxt' => Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_proc simproc) ct);
+      calls_exactly 2 "a simplification that a solver starts"
+        (simp_goal (basic_ss [] #> Simplifier.set_unsafe_solver solver) \<^cprop>\<open>never n\<close>);
+      calls_exactly 2 "a simplification that a mksimps handler starts"
+        (simp_goal (basic_ss [] #> add_nested_handler) \<^cprop>\<open>ok n \<Longrightarrow> never n\<close>)
+    end;
+  val _ =
+    calls_exactly 1 "a condition whose prover starts no simplification"
+      (fn ctxt' =>
+        rewrite_rule ctxt' [@{thm ok_ping_zero [THEN eq_reflection]}] @{thm refl [of "ping n"]});
+
+  (*twice as many calls with each level; for one rule, 1 call for the term and 1 + k + k^2 + k^3
+    attempts at its four conditions*)
+  val _ = calls_exactly 31 "conditions that fail, 4 levels" (levels 4);
+  val _ = calls_exactly 41 "backtracking through the conditions of one rule" (links 3);
+
+  (*work without a step: each of them ends at a bound on the calls; the refused call counts, and
+    does nothing*)
+  fun ends_at_bound name f =
+    let val ((result, count), _, steps, events) = metered (Simp_Calls.counting 100 f) in
+      check_showing ("17: at most 100 calls: " ^ name)
+        (fn () => string_of_int count ^ " calls, " ^ string_of_int (runs events) ^ " runs, " ^
+          string_of_int steps ^ " steps")
+        (count = 101 andalso runs events = 100 andalso steps = 0 andalso
+          (case result of Exn.Exn Simp_Calls.EXCEEDED => true | _ => false))
+    end;
+  val _ = ends_at_bound "conditions that fail" (levels 30);
+  val _ = ends_at_bound "a looper" looping;
+  val _ = ends_at_bound "backtracking" (links 6);
+
+  (*both bounds: either one ends the work, also where f swallows the refusal*)
+  val _ =
+    check "17: both bounds, what ends"
+      (Option.map (fn eq => Thm.term_of (Thm.rhs_of eq))
+        (limited_both 10 10 (rewrite_by @{thms ok ok_ping_zero} ct) ctxt) = SOME \<^term>\<open>0::nat\<close>);
+  val _ = check "17: both bounds, steps" (is_none (limited_both 20 1000 spin ctxt));
+  val _ = check "17: both bounds, calls" (is_none (limited_both 1000 20 (levels 30) ctxt));
+  val _ =
+    check "17: both bounds, a refusal swallowed"
+      (is_none (limited_both 20 1000 (try spin) ctxt) andalso
+        is_none (limited_both 1000 20 (try (levels 30)) ctxt));
+
+  (*the counters around, of both kinds, are not touched*)
+  val _ =
+    check "17: both bounds, inside bounded runs"
+      (Simp_Steps.limited 5 (Simp_Calls.limited 5 (fn ctxt' =>
+          let
+            val results =
+             [is_some (limited_both 10 10 (rewrite_by @{thms ping_zero} ct) ctxt'),
+              is_some (limited_both 20 1000 spin ctxt'),
+              is_some (limited_both 1000 20 (levels 30) ctxt')];
+          in (results, Simp_Steps.count ctxt', Simp_Calls.count ctxt') end)) ctxt =
+        SOME (SOME ([true, false, false], SOME 0, SOME 0)));
 end;
 \<close>
 

@@ -211,6 +211,19 @@ val _ =
         Simplifier.rewrite (loop_ss @{thms fg} [] ctxt') \<^cterm>\<open>lf a\<close>)) ctxt)
     |> (fn SOME (NONE, th) => result ctxt th = "lg a" | _ => false));
 
+(*a bound on the calls alone leaves the error; with a bound on the steps too, NONE*)
+val _ =
+  let
+    fun rewrite ctxt' = Simplifier.rewrite (rec_ss ctxt') \<^cterm>\<open>lr a\<close>;
+    val limited = Simp_Calls.limited 150 rewrite;
+  in
+    check "f x = g (f x) under a bound on the calls: the error"
+      (case collect (fn () => limited ctxt) of
+        (Exn.Exn (ERROR msg), []) => "ERROR: " ^ msg = rec_text
+      | _ => false);
+    check "f x = g (f x) under both bounds: NONE" (is_none (#1 (bounded 150 limited ctxt)))
+  end;
+
 (*in a bounded run, the text of the error is traced once and the run gives NONE*)
 val _ =
   let

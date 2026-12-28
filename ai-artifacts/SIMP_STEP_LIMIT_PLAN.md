@@ -5,6 +5,7 @@
 作者 16:39 另两句：对两个 REPL 探针「交给你自决了」；「提交方案」（本文件 16:40 提交为 `8b830b3`，没有推送）。构建、代码的提交、推送、release 仍然每一步等他下令。
 作者 17:03：「批准构建」「批准新文件提交」「请进行代码评审」。构建 17:04 起（私有树，session `Generic_Mksimps_Test`）；代码评审 17:05 起（`wf_c3226e55-994`）。结果记在第 11 节末尾。
 第 10 节列的十一项设计，作者还没有逐条看过。
+第 13 节是第二种计数 `Simp_Calls`，数 simplifier 的调用次数（作者 2026-12-28 批准，同日实现）。
 第 2 至 6 节里的代码草稿与例子没有编译过；真正写下的代码与它们的出入、以及哪些已经验证过，见第 11 节。源码事实都是读源码得到的，行号以本 feature 的私有树
 `contrib/generic_mksimps/worktrees/Isabelle2026-generic_mksimps/src/`（提交 `1aa94bd`）为准，下面写路径时省去这一段。
 
@@ -207,7 +208,7 @@ congruence rule 与 congproc 改了项的那一下也算一步：代码评审 20
 - 证条件、证 congruence 前提时里面做成的改动在它们做成的地方算。三个跟踪函数恢复成 stock 的样子。β 化简不算：单靠 β 化简总会结束。
 - 计数在改动做成之后：被拒绝的那一步，它的改动已经算出来，随整次运行一起丢掉。
 - **拦得住的**：一切一直在改动项的化简。
-- **拦不住的**（整张清单；下面"以前的定义"那一段里的论证已不适用）：
+- **拦不住的**（整张清单；下面"以前的定义"那一段里的论证已不适用）。其中第一条与 looper 那一条由第 13 节的 `Simp_Calls` 来管：
   - 带条件的规则一再试而条件证不出：只有 `simp_depth_limit` 截断，每层可有几条规则可试，次数可随深度成倍增长。
   - 失败的 simproc：每次走到一个位置调一次，有限，但每次的开销不受管（例如证 `concept _` 条件时起的一次什么也没找到的搜索）。
   - 一个不断造出子目标、而每个子目标都不做成改动的 looper：没有任何东西让它结束，与不设上限时一样（这正是以前把"一次运行的开始"也算一步的理由，第一轮评审第 7 条）。
@@ -720,3 +721,234 @@ fun limited bound f ctxt =
   第 4 节补丁、升级时的核对、第 7 节、第 8 节的探针与测试、第 10 节第 2 项里讲旧做法的句子改准或标为以前的定义。
 - 2026-11-29 06:33 UTC，concept A1：记下 `room`、`meter`、`uncounted`（代码与测试在 2026-11-29 03:54 UTC 已提交：私有树 `ff52723`，feature 仓库 `678e37e`）。
   第 2 节末加三个函数的含义与用处；第 4 节第 1 项加一句；第 8 节加测试 13 至 15；第 10 节加第 12 项。作者 2026-11-29：「交给你自决了」。
+
+## 13. A second count: the calls of the simplifier (`Simp_Calls`)
+
+Approved by the owner on 2026-12-28: 「赞同，三次合并一起做」.
+Line numbers: `Pure/raw_simplifier.ML` in the private tree, commit `e133052`.
+
+### 13.1 What it is for
+
+`Simp_Steps` counts changes of the term. Work that changes nothing is not counted, and it can be very
+long, or endless:
+
+- Conditional rules whose conditions fail. With two such rules for each level, the work doubles with
+  each level of conditions; `simp_depth_limit` bounds the depth, not the number.
+- A looper whose new subgoals change nothing. Nothing ends it.
+- Backtracking. The conditions of one rule instance are proved from left to right (`solve_all_tac`, a
+  `DEPTH_SOLVE`). Each further solution of an earlier condition tries the later ones again, so one
+  rule instance can cost a number of proofs exponential in its conditions.
+
+The owner's principle for such limits: 「总之我的原则是某个计算单位的次数要有限」 (the number of times that
+some unit of computation is done must be finite). The bound has to follow from the code, not from tests.
+
+### 13.2 The design
+
+**The event** is one call of the simplifier, that is, of `Raw_Simplifier.rewrite_cterm` (line 1864).
+`simp`, `auto`, `Simplifier.rewrite`, `rewrite_rule`, `unfold` and every nested simplification go
+through it. The start of a call is no step (section 3); here it has a count of its own.
+
+**The counter** is another instance of the functor `Bounded_Count` (section 2), in
+`Pure/simp_steps.ML`, with the interface of `Simp_Steps`, its own counters and its own exception:
+
+```ML
+structure Simp_Calls = Bounded_Count(exception EXCEEDED);
+```
+
+The functor does not change: each instance has its own slot in the context, as before (section 4).
+
+The meaning of a step, and the bounds of `concept` set with it (150 and 400), stay as they are.
+
+**The place** is one line, the first thing `rewrite_cterm` does. A refused call does no work; without
+an open counter nothing changes:
+
+```ML
+    val _ = Simp_Calls.step raw_ctxt;
+```
+
+**Both bounds at once**, for a caller that wants "this simplification ends soon". The result is `NONE`
+if either bound is reached, also where `f` swallows the refusal; the counters open in `ctxt` are not
+touched. There is no function of its own for this:
+
+```ML
+Simp_Steps.limited_alone n (Simp_Calls.limited_alone m f) ctxt |> Option.join
+```
+
+### 13.3 In `extended_cong`, and so in `search_visibility` and `concept`
+
+The entry there is `rewrite_cterm_observed`. The terms below are those of the README of `extended_cong`.
+With extended rules the simplifier also does the work of a call at two places that do not go through the
+entry. Each counts one call, where the answer is not in the cache of the call:
+
+- `prove_condition`, beside the tick of `Condition_Proofs`:
+
+  ```ML
+            val _ = Simp_Calls.step ctxt;
+            val _ = tick run Simp_Stats.Condition_Proofs;
+  ```
+
+  It proves the conditions of extended congruence rules, entailment rules, reflexivity and transitivity
+  theorems. They can lead to further ones without a call or a step:
+  - the conditions of a path of entailment rules, one level deeper. `grow_ent` in the test
+    `Extended_Cong_Test_Entailment_Grow` leads at each level to a further condition like its own; with
+    two rules like it, of equal cost, the number doubles with each level;
+  - the premises that a condition solver leaves, at the same depth; nothing ends this.
+
+  `closure_step` needs no line: the conditions of its rewrite go to `prove_condition`.
+- `normal_form`, beside the tick of `Normal_Forms`:
+
+  ```ML
+          val _ = Simp_Calls.step ctxt;
+          val _ = tick run Simp_Stats.Normal_Forms;
+  ```
+
+  It simplifies the parameters of a relation by a further traversal. A congruence rule whose premise
+  has a relation that contains a larger instance of the rule's own left side can ask for ever larger
+  normal forms.
+
+`Simp_Stats`, the statistics of `extended_cong`, has a counter that is also named `Simp_Calls`; it counts
+the calls of the entry. So where nothing is refused, the new count there is the sum of three counters of
+`Simp_Stats`: `Simp_Calls`, `Condition_Proofs` and `Normal_Forms`. In the tests of 13.8, the doubling and
+both endless cases make one call of the entry and no step, so both lines are needed.
+
+`apart` makes the choice of a rule a second time, for comparison, under the test option
+`extended_cong_compare_choices`. It sets the calls apart as it does the steps, each within the room that
+the bounds of `ctxt` leave:
+
+```ML
+    (*without a bound in ctxt, a large one; the loop detection can use up that of the steps*)
+    fun within room = Int.max (the_default 1000000000 (room ctxt), 0);
+    val x =
+      (Simp_Steps.limited_alone (within Simp_Steps.room)
+        (Simp_Calls.limited_alone (within Simp_Calls.room) counted) (without_loop_warning ctxt)
+        |> Option.join)
+        handle exn => (restore (); Exn.reraise exn);
+```
+
+In its comment, "its steps counted alone" becomes "its steps and calls counted alone", and "NONE when that
+room runs out" becomes "NONE when either room runs out".
+
+### 13.4 What counts as a call
+
+- `simp` on a subgoal: 1, and 1 for each subgoal that a looper makes.
+- A condition of a conditional rule (given or made by a simproc), a premise of a congruence rule: as
+  `simp` on a subgoal, for each attempt to prove it, also when a premise or a solver closes it at once.
+  For example, `if` under `if_weak_cong` counts 1 for its condition.
+- A simplification that a simproc, a solver or a mksimps handler starts: 1.
+- The premises of the goal itself in `asm_full_simp_tac`: 0, they are simplified within the call.
+- A condition where the prover begins no simplification (`rewrite_rule`, `unfold`: the premises only): 0.
+- In `extended_cong`:
+  - a premise of an extended congruence rule: 0, it is simplified within the call;
+  - a condition that `prove_condition` proves: 1, and as `simp` on a subgoal if it goes to the prover;
+    0 if its answer is kept;
+  - the normal form of a relation: 1; 0 if it is kept. In `prove_conditions`, which the relation solvers
+    use, the traversal is `rewrite_cterm`, so there also 1 for each parameter of the relation.
+
+### 13.5 Why a bound of `n` steps and one of `m` calls together end every simplification
+
+Between two events (a call, a step), the simplifier passes each position of the term at hand at most a
+fixed number of times.
+
+- `botc` visits a position again only after `rewritec` or `congc` gave a result: a step, or a beta
+  reduction, and beta reductions alone end. `mut_impc`, `rebuild` and, in `extended_cong`, the
+  application of extended rules start again only after a change of the term.
+- At a position, each rule that matches is tried once and each simproc is called once. The subgoaler of
+  simp, `asm_simp_tac`, begins a call for each attempt at a condition of a conditional rule or a premise
+  of a congruence rule.
+- In `extended_cong`, the choice of a rule at a position asks for finitely many conditions and normal
+  forms. Each one whose answer is not kept begins with a call, also those that come up in proving
+  another.
+- After the pass each solver is called once, and each subgoal that a looper makes begins a call.
+
+So the number of passes is at most a multiple of `n + m`, plus those that beta reductions cause.
+
+**What stays unbounded:**
+
+- The cost of one procedure, apart from the calls and steps it starts: a simproc, congruence procedure,
+  solver, looper, mksimps handler, term order, or the prover of conditions and congruence premises; in
+  `extended_cong` also a condition solver and one search for a path of entailment rules. How often each
+  is called is bounded, since the number of passes is.
+- Backtracking in a prover that begins no simplification, such as that of `unfold`. It ends, but the
+  number of attempts for one rule instance can be exponential in its conditions.
+- The size of the terms and the number of beta reductions. A step can double a term, so `n` steps can
+  make a term of size `2^n`, and every later pass costs that much. Beta reductions are not counted; they
+  always end, but a few copies of `%f x. f (f x)` applied to each other give a tower of twos.
+- Rewriting outside the simplifier (`Pattern.rewrite_term`, `Conv` combinators).
+
+### 13.6 Behaviour
+
+- **At the bound inside nested conditions**, `Simp_Calls.EXCEEDED` ends everything up to the `limited`
+  that opened the counter, which gives `NONE`, as for steps. It is not treated as a condition that is
+  not proved: the simplification would go on with every later condition refused too, and give a result
+  that depends on where the bound fell, without the caller knowing.
+- **`simp_depth_limit`** works as before. A rule that it stops from being tried begins no call.
+- **Loop detection.** For a term that recurs inside its own result it fills the open counters of
+  `Simp_Steps`, or raises an error where none of them has a bound. It does not touch `Simp_Calls`. With
+  both bounds open the caller gets `NONE`; with `Simp_Calls` alone it gets the error, as without a bound.
+- **Contexts and caches.** Section 5 holds for this counter too: `inherit` is called for each kind, and
+  a cache shared between bounded runs stores and charges this count too if it is filled under a bound on
+  calls. `limited_alone` and `counting_alone` set work apart from the open counters of their own kind
+  only: work that is to count on no enclosing counter needs one of them for each kind.
+
+### 13.7 The package `concept`
+
+- A condition of an instance's rule that has no free and no schematic variable is simplified under both
+  bounds, by the expression of 13.2. The solver `concept_fact` is off there, so no search starts.
+  `closing_rewrite` sets only its steps apart, so the calls it makes there count on `m`. The numbers are
+  the package's to set.
+- A bound on the calls where `concept_fact` closes conditions by the full simplifier is not part of this
+  delivery. Searches start inside those simplifications, so calls become a third kind beside steps
+  (`Simp_Steps`) and goals (`Goal_Count`) wherever the package bounds, records or sets apart the other
+  two: `within_bounds`, `has_room`, `premise_state_of`, `for_closing`, the record of the cached search,
+  `rewriting_alone` and `closing_rewrite`.
+
+To choose a bound: on a sample of 2033 statements of theorems of `Main` taken as goals,
+`asm_full_simp_tac` makes 1 call in the median and at most 70 in 99% of them (4 that took over 0.5 s left
+out); none of the 521 that it proves takes more than 200. Counting one call costs about 0.1 µs, opening and
+closing both bounds about 1.4 µs; `simp_tac` with the simpset of `Main` takes about 310 µs on a goal that is
+a single constant, which it cannot change.
+
+### 13.8 What to change and to test
+
+1. This feature, on top of the change by which a simpset leaves out two kinds of rules
+   (`GENERIC_MKSIMPS_PLAN.md`, section 3, item 5):
+   - `Pure/simp_steps.ML`: the instance, and the header comment; `Pure/raw_simplifier.ML`: one line.
+   - README: a section on calls, "What is not bounded", the list of instances, and under "Loop
+     detection" the sentence on bounded runs, which becomes: "In a run bounded by `Simp_Steps`, its open
+     counters are filled first, so that `Simp_Steps.limited` gives `NONE` as before; a bound on calls
+     alone leaves the error."
+   - `Simp_Steps_Test.thy`, a new section: each item of 13.4 for this tree counted exactly, a condition
+     also with an `if` that the looper splits; the three examples of 13.1 end at the bound; both bounds
+     at once; without a counter nothing changes.
+   - `Loop_Detection_Test.thy`: a term that recurs inside its own result gives the error with a bound on
+     calls alone, `NONE` with both bounds.
+2. The merges into `extended_cong`, `search_visibility` and `concept`, made once for both changes; then
+   `daily`. The merge into `extended_cong` brings the changes of 13.3 and a sentence in the README of
+   `extended_cong`. Tests there:
+   - These end at the bound: two entailment rules like `grow_ent` with two different constants in place
+     of `nx`; a condition solver that leaves a premise no smaller than its condition; a congruence rule
+     whose premise has a relation that contains a larger instance of the rule's own left side.
+   - Where nothing is refused, the count is the sum given in 13.3, with `extended_cong_compare_choices` on.
+
+`tools/patched_files.txt` and `tools/signature_additions.txt` do not change: no new file, and no new
+entry in a signature.
+
+### 13.9 Rejected
+
+- **One count of steps and calls together.** `Simp_Steps` cannot become it: the owner decided the meaning
+  of a step, and 150 and 400 were set with it. An instance beside it that counts both would make every
+  place that counts a step count it on counters of two kinds, and `concept_fact` has its bound on steps
+  already.
+- **One slot in the context for all instances**, a table from the kind of event to its counters. It saves
+  a slot for each instance, but a slot in the functor is more elegant (the owner, 2026-12-28:
+  「这里优雅性要比节约一个 Proof_Data 更重要」).
+- **Counting in the subgoaler** (`Simplifier.set_subgoaler`), which needs no change of Pure. It does not
+  see the subgoals that a looper makes, nor a condition that a simproc proves by a simplification of its
+  own (HOL's `sign_conv`, `list_neq`). So the bound would not follow from the code.
+- **Counting in the trace operation `trace_invoke`.** A theory holds one setting of the trace operations,
+  that of `Simplifier_Trace`; `set_trace_ops` would replace it.
+- **Counting tries of conditional rules** in `rewritec`. The looper makes no try, and the backtracking
+  happens within a single try.
+- **Counting every visit of a position.** It would bound the growth of terms too, but costs a lookup in
+  the context for each subterm, for everybody.
+- **A lower `simp_depth_limit`.** It bounds the depth; the number still grows with the number of rules.
