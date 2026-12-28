@@ -394,6 +394,22 @@ that `mk_solver` makes, which is how a simpset tells them apart: two solvers mad
 name and tactic are different solvers. Code that keeps a solver as a value, to print which one
 solved a goal or to key a cache by it, needs both.
 
+## Exports for libraries
+
+A library that must also build without this feature gets two values through the
+[dynamic dispatcher](https://github.com/xqyww123/dynamic_dispatcher), under their own names:
+
+```ML
+val get_detection = @{optional_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>};
+val get_limited =
+  @{optional_feature Simp_Steps.limited ::
+    \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>};
+```
+
+Each is a function of a theory, `NONE` where the feature is absent. `Simp_Steps.limited` is
+polymorphic: a request names the type at which the library uses it, in place of `thm`.
+`optional_feature` comes with the theory `Performant_Isabelle_ML.Performant_Isabelle_ML`.
+
 ## Sources
 
 The Isabelle sources a version of this package was made from, with this feature and the ones it is

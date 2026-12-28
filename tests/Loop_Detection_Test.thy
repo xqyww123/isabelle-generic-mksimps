@@ -419,4 +419,33 @@ val _ =
 end
 \<close>
 
+
+section \<open>The exports for libraries\<close>
+
+ML \<open>
+val get_detection = @{dynamic_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>};
+val get_limited =
+  @{dynamic_feature Simp_Steps.limited ::
+    \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>};
+\<close>
+
+text \<open>As a library uses them: the pair runs to the bound with the detection off, and is cut with it
+  on.\<close>
+
+ML \<open>
+val _ =
+  (case (get_detection \<^theory>, get_limited \<^theory>) of
+    (SOME detection, SOME limited) =>
+      let
+        fun pair on =
+          limited 150 (fn ctxt' =>
+              Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>lf a\<close>)
+            (\<^context> |> Config.put detection on |> Context_Position.set_visible false);
+      in
+        check "exports: the option off" (is_none (pair false));
+        check "exports: the option on" (is_some (pair true))
+      end
+  | _ => check "exports: both are there" false);
+\<close>
+
 end
