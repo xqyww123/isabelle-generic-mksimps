@@ -891,6 +891,9 @@ The terms below are those of the README of `extended_cong`, but a node is one of
 - `member_of` counts the size of a relation in the same way, where it looks up reflexivity and transitivity, the
   answer not being in the cache (approved by the owner on 2026-12-29). The relation of a premise of an extended rule
   often gets no normal form, and it can double at each nested rule: `rk (h G G) x x' ⟹ rk G (f x) (f x')`.
+- `premise_relations` counts in the same way the sizes of the relations it finds: for the relation `N` of a
+  position, the premise relations of the entailment rules that conclude `N`. Each of them can be larger than
+  `N`, again at each level.
 - An extended rule goes into its arguments within the same call, so there a node counts once, however deep such
   rules nest. The application of the rule keeps `Simp_Steps.step`: it adds nothing of its own, since each
   result occurs once on the right side, in the place of its argument, and what the arguments gained was counted
