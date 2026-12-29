@@ -727,7 +727,8 @@ fun limited bound f ctxt =
 
 Approved by the owner on 2026-12-29: a count of the visited positions replaces `Simp_Calls`, the count of
 calls approved the day before; the size of terms counts too (「可以」).
-13.5 comes with the merge into `extended_cong`; the package `concept` makes the change of 13.7 after the merges.
+13.4 is commit `ff8130f`, 13.5 the merge `4d9ef40` in `extended_cong`; the package `concept` makes the change of
+13.7 after that.
 Names of functions without a structure are those of `Pure/raw_simplifier.ML`, unless another file is named.
 
 ### 13.1 What it is for
@@ -818,10 +819,12 @@ instantiating one, and the work on premises.
   visited later: by the resolution that solves a premise and assigns a new variable of the rule
   (`Envir.norm_term` in `bicompose_aux` of `Pure/thm.ML`), and, once the premises are solved, by `congc`.
   `check_conv` does it where a rule instance is not literally the term; in `extended_cong`, `prove_condition`
-  does it to a condition and `inst_relation` to a relation. These beta steps are not counted; what they add is,
-  once they are done. Their number can grow exponentially or faster, but only with beta redexes inside each
-  other in a term to which a congruence rule applies. Example, with `Let_def`: `let f = λx. h x x in if c then f (f (... a)) else b`,
-  where each further application of `f` doubles the time.
+  does it to a condition, `inst_relation` to a relation, and `Cong_Entailment.instantiate` to an instance of a
+  reflexivity theorem or an entailment rule. These beta steps are not counted; what they add is, once they are
+  done, but for a condition, whose size counts as it was before them. Their number can grow exponentially or
+  faster, but only with beta redexes inside each other. Example of a term to which a congruence rule applies,
+  with `Let_def`: `let f = λx. h x x in if c then f (f (... a)) else b`, where each further application of `f`
+  doubles the time.
 - The time of one ML function that the simplifier was given, apart from the visits it makes: a simproc (linear
   arithmetic with many premises), congruence procedure, solver, looper, subgoaler, mksimps function or handler,
   term order; in `extended_cong` also a condition solver.
@@ -871,25 +874,27 @@ fun count_step ctxt ct ct' = (Simp_Steps.step ctxt; count_growth ctxt ct ct');
 
 ### 13.5 In `extended_cong`, and so in `search_visibility` and `concept`
 
-The terms below are those of the README of `extended_cong`.
+The terms below are those of the README of `extended_cong`, but a node is one of 13.2.
 
 - `subc`, `congc`, `rewritec`, the beta steps and the entry, there `rewrite_cterm_observed`, change as here.
 - Two places do the work of a call without the entry, where the answer is not in the cache of the call:
   - `prove_condition` calls `count_term ctxt ct`. It proves the conditions of extended congruence rules,
     entailment rules, reflexivity and transitivity theorems. They can lead to further ones without a call or a
-    step: the conditions of a path of entailment rules, one level deeper, and the premises that a condition
-    solver leaves, at the same depth, which nothing else ends. If the prover then gets the condition, its call
-    counts it again.
+    step. If the prover then gets the condition, its call counts it again. The further ones are:
+    - one level deeper, the conditions of a path of entailment rules, or of the reflexivity theorem and the
+      transitivity rule where the condition is an entailment from `≡`;
+    - at the same depth, the conditions of a rewrite rule tried at the root of the condition, each smaller than
+      it, and the premises that a condition solver leaves, which nothing else ends.
   - `normal_form` calls `count_nodes ctxt (fn () => size_of_term R)` for the relation `R`. It simplifies
     the parameters of a relation. A congruence rule whose premise has a relation that contains a larger
     instance of the rule's own left side can ask for ever larger normal forms.
-- `member_of` counts the size of a relation in the same way, where its reflexivity and transitivity are looked up
-  and not found in the cache (approved by the owner on 2026-12-29). The relation of a premise of an extended rule
+- `member_of` counts the size of a relation in the same way, where it looks up reflexivity and transitivity, the
+  answer not being in the cache (approved by the owner on 2026-12-29). The relation of a premise of an extended rule
   often gets no normal form, and it can double at each nested rule: `rk (h G G) x x' ⟹ rk G (f x) (f x')`.
 - An extended rule goes into its arguments within the same call, so there a node counts once, however deep such
   rules nest. The application of the rule keeps `Simp_Steps.step`: it adds nothing of its own, since each
   result occurs once on the right side, in the place of its argument, and what the arguments gained was counted
-  by the steps inside them. Only a rewriting with `⋀z` of an argument that is no abstraction adds two nodes for
+  when they were rewritten. Only a rewriting with `⋀z` of an argument that is no abstraction adds two nodes for
   each such variable, once.
 - `apart`, which makes the choice of a rule a second time for comparison (`extended_cong_compare_choices`), sets
   the visits apart as it does the steps, each within the room that the bounds of the context leave.
@@ -908,9 +913,8 @@ The terms below are those of the README of `extended_cong`.
 - **Loop detection.** With `"skip"`, a term that recurs inside its own result fills the open counters of
   a kind that has a bound, so that the bounded run gives `NONE`; without a bound of either kind it is an
   error. A caller may bound the visits alone, so the detection has to know them.
-  - Where both kinds have a bound, the one with less room is filled. This is a convention: an endless run
-    makes at least one visit for each step, so the visits run out first if they have no more room than the
-    steps; if they have more, it depends on the number of events for each step, which is not known here.
+  - Where both kinds have a bound, the one with less room is filled. This is a convention: which one an endless
+    run would reach first depends on the number of events for each step, which is not known here.
   - Either bound alone ends an endless run, so a bounded run gives `NONE` in any case. With runs of both
     kinds nested, it need not be the one that ends with `"none"`.
   - It stays `charge`, not `reach_bound`: the enclosing counters of the kind that is filled count what an
@@ -927,8 +931,8 @@ Simp_Steps.limited_alone n (Simp_Visits.limited_alone n f) ctxt |> Option.join
 
 The steps get no number of their own; they are only set apart. Otherwise they would count on the counter with
 which `concept_fact` bounds one closing (400 steps), which the conditions for all values of a variable share,
-and reaching it ends the closing, not the one condition. A run makes no more steps than visits, so the bound on
-the visits is the one that ends it.
+and reaching it ends the closing, not the one condition. Whichever of the two bounds a run reaches, the result
+is `NONE`. Without extended rules it is the one on the visits, since a run makes no more steps than visits.
 
 It lets through `prime 7`, `(3::nat) ^ 6 mod 7 = 1`, and closure under an operation for a set written as an
 interval of five numbers, but not `prime 13`, nor closure for a set of three given by its elements. The work for
