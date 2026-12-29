@@ -818,9 +818,9 @@ instantiating one, and the work on premises.
   visited later: by the resolution that solves a premise and assigns a new variable of the rule
   (`Envir.norm_term` in `bicompose_aux` of `Pure/thm.ML`), and, once the premises are solved, by `congc`.
   `check_conv` does it where a rule instance is not literally the term; in `extended_cong`, `prove_condition`
-  does it to a condition. These beta steps are not counted; what they add is, once they are done. Their number
-  can grow exponentially or faster, but only with beta redexes inside each other in a term to which a
-  congruence rule applies. Example, with `Let_def`: `let f = λx. h x x in if c then f (f (... a)) else b`,
+  does it to a condition and `inst_relation` to a relation. These beta steps are not counted; what they add is,
+  once they are done. Their number can grow exponentially or faster, but only with beta redexes inside each
+  other in a term to which a congruence rule applies. Example, with `Let_def`: `let f = λx. h x x in if c then f (f (... a)) else b`,
   where each further application of `f` doubles the time.
 - The time of one ML function that the simplifier was given, apart from the visits it makes: a simproc (linear
   arithmetic with many premises), congruence procedure, solver, looper, subgoaler, mksimps function or handler,
@@ -883,6 +883,9 @@ The terms below are those of the README of `extended_cong`.
   - `normal_form` calls `count_nodes ctxt (fn () => size_of_term R)` for the relation `R`. It simplifies
     the parameters of a relation. A congruence rule whose premise has a relation that contains a larger
     instance of the rule's own left side can ask for ever larger normal forms.
+- `member_of` counts the size of a relation in the same way, where its reflexivity and transitivity are looked up
+  and not found in the cache (approved by the owner on 2026-12-29). The relation of a premise of an extended rule
+  often gets no normal form, and it can double at each nested rule: `rk (h G G) x x' ⟹ rk G (f x) (f x')`.
 - An extended rule goes into its arguments within the same call, so there a node counts once, however deep such
   rules nest. The application of the rule keeps `Simp_Steps.step`: it adds nothing of its own, since each
   result occurs once on the right side, in the place of its argument, and what the arguments gained was counted
