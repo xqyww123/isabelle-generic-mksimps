@@ -759,6 +759,81 @@ end;
 \<close>
 
 
+section \<open>\<open>reach_bound\<close>\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+
+  (*a run of bound outer that has made used steps, with a run of bound inner in it that ends by
+    work; what the inner run gives, what the outer one has counted, how the outer one ends*)
+  fun world (outer, used, inner) work =
+    let
+      val seen = Unsynchronized.ref NONE;
+      val steps_seen = Unsynchronized.ref NONE;
+      val result =
+        ending outer (fn ctxt' =>
+         (steps used ctxt';
+          let val e = nested seen inner (work: Proof.context -> unit) ctxt'
+          in steps_seen := Simp_Steps.count ctxt'; e end)) ctxt;
+    in (the (! seen), ! steps_seen, is_reached result) end;
+in
+  val _ =
+    check "reach_bound: the inner run has the least room, the outer one goes on with its room"
+      (world (400, 20, 30) Simp_Steps.reach_bound = (Reached, SOME 20, false));
+  val _ =
+    check "charge in its place counts on the outer run too"
+      (world (400, 20, 30) (Simp_Steps.charge 40) = (Reached, SOME 51, false));
+  val _ =
+    check "reach_bound: the outer run has the least room: EXCEEDED passes the inner one"
+      (world (400, 380, 50) Simp_Steps.reach_bound = (Exceeded, SOME 401, true));
+  val _ =
+    check "reach_bound: both have the least room"
+      (world (400, 370, 30) Simp_Steps.reach_bound = (Exceeded, SOME 401, true));
+  val _ =
+    check "reach_bound: EXCEEDED caught inside changes nothing"
+      (world (400, 20, 30) (fn ctxt' => Simp_Steps.reach_bound ctxt'
+          handle Simp_Steps.EXCEEDED => ()) = (Reached, SOME 20, false));
+
+  (*limited does not show the inner counter where the outer run ends, counting does; the room of
+    the outer run is 380, 30, 20, and ~1: it has reached its bound already*)
+  val _ =
+    check "reach_bound: what the inner and the outer counter hold"
+      (map (fn used =>
+          let val seen = Unsynchronized.ref NONE in
+            ignore (ending 400 (fn ctxt' =>
+              (ignore (try (steps used) ctxt');
+               seen :=
+                SOME (#2 (Simp_Steps.counting 30 (ignore o Simp_Steps.reach_bound) ctxt'),
+                  Simp_Steps.count ctxt'))) ctxt);
+            the (! seen)
+          end) [20, 370, 380, 401] =
+        [(31, SOME 20), (31, SOME 401), (0, SOME 401), (0, SOME 401)]);
+
+  (*a meter, which a refused step would have changed too, and a counter of the other kind, which
+    no step changes*)
+  val _ =
+    let
+      val seen = Unsynchronized.ref NONE;
+      val result =
+        Simp_Calls.limited 5 (fn ctxt1 =>
+          ending 30 (fn ctxt2 =>
+            let
+              val (ctxt3, read) = Simp_Steps.meter ctxt2;
+              val _ = steps 3 ctxt3;
+              val _ = try Simp_Steps.reach_bound ctxt3;
+            in
+              seen := SOME (read (), Simp_Steps.room ctxt3, Simp_Calls.room ctxt3)
+            end) ctxt1) ctxt;
+    in
+      check "reach_bound: the run ends" (result = SOME Reached);
+      check "reach_bound: a meter and the calls count nothing"
+        (! seen = SOME (3, SOME ~1, SOME 5))
+    end;
+end;
+\<close>
+
+
 section \<open>14. \<open>meter\<close>\<close>
 
 ML \<open>

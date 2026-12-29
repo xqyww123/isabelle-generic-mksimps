@@ -87,6 +87,7 @@ Simp_Steps.limited : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 Simp_Steps.meter : Proof.context -> Proof.context * (unit -> int)
 Simp_Steps.step : Proof.context -> unit
 Simp_Steps.charge : int -> Proof.context -> unit
+Simp_Steps.reach_bound : Proof.context -> 'a
 Simp_Steps.room : Proof.context -> int option
 Simp_Steps.count : Proof.context -> int option
 Simp_Steps.inherit : Proof.context -> Proof.context -> Proof.context
@@ -133,8 +134,8 @@ keeps changing the term; what it does not end is listed under "What is not bound
 A counter that has counted `N` steps *refuses* the next step: `EXCEEDED` is raised. The refused
 step is counted as well, once, on every counter of the context. A counter that holds `N + 1`
 after that *has reached its bound*: from then on, until its `limited` ends, every step on a
-context that carries it is refused and not counted any more. All counters of one context always
-change by the same amount.
+context that carries it is refused and not counted any more. Counted steps change all counters of
+one context by the same amount.
 
 When `f` ends, `limited` looks at the counters only, whatever `f` did:
 
@@ -161,6 +162,11 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
 - `step ctxt` counts one step, as the simplifier does.
 - `charge k ctxt` (`k ≥ 0`) counts `k` steps at once, up to the first refused one. If a counter has
   already reached its bound it raises `EXCEEDED` and counts nothing, also for `k = 0`.
+- `reach_bound ctxt` ends work that is known not to end within the room of its counters, without
+  doing it. The counter with the least room (each of them, if several have it) has then reached its
+  bound, no other counter changes, and `EXCEEDED` is raised. So the `limited` that the work would
+  have ended gives `NONE`, and the runs around it go on with the room they had. Use it on a context
+  with a bound: on another one nothing handles the `EXCEEDED`.
 - `room ctxt` is the greatest `k` that `charge k ctxt` counts without `EXCEEDED`: the least, over
   the counters of `ctxt` that have a bound `N`, of `N` minus what that counter has counted. It is
   `0` where the next step is refused, `-1` once a counter has reached its bound, and `NONE` where
@@ -202,6 +208,9 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   count inside a `limited` with the same bound, on the same context. Compute the key and look it
   up outside both. Then a hit leaves on every counter what a miss leaves, and ends as the miss
   ends.
+  This does not hold for a filling that depends on the room of the counters around it, as one does
+  that calls `reach_bound` in a bounded run of its own: the stored count does not show it. Run such a
+  filling in `limited_alone`, store its result, and then `charge` its count as on a hit.
 
   ```ML
   (case lookup key of
