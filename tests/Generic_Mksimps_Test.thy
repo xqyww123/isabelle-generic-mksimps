@@ -741,6 +741,12 @@ local
       ["(\<And>x. P x \<Longrightarrow> Q x) \<Longrightarrow> P ?x1 \<Longrightarrow> Q ?x1 \<equiv> True"]),
     ("(\<And>x y. R x \<Longrightarrow> P y) \<Longrightarrow> R ?x \<Longrightarrow> P ?y",
       ["(\<And>x y. R x \<Longrightarrow> P y) \<Longrightarrow> R ?x1 \<Longrightarrow> P ?y1 \<equiv> True"]),
+    ("(\<And>x y. P x \<Longrightarrow> P y \<Longrightarrow> f x = f y \<Longrightarrow> C) \<Longrightarrow> P ?x \<Longrightarrow> P ?y \<Longrightarrow> f ?x = f ?y \<Longrightarrow> C",
+      ["(\<And>x y. P x \<Longrightarrow> P y \<Longrightarrow> f x = f y \<Longrightarrow> C) \<Longrightarrow> " ^
+        "P ?x1 \<Longrightarrow> P ?y1 \<Longrightarrow> f ?x1 = f ?y1 \<Longrightarrow> C \<equiv> True"]),
+    ("P a \<Longrightarrow> (P a \<Longrightarrow> Q b) \<Longrightarrow> Q b", ["P a \<Longrightarrow> (P a \<Longrightarrow> Q b) \<Longrightarrow> Q b \<equiv> True"]),
+    ("(P a \<Longrightarrow> P a \<Longrightarrow> Q b) \<Longrightarrow> P a \<Longrightarrow> Q b",
+      ["(P a \<Longrightarrow> P a \<Longrightarrow> Q b) \<Longrightarrow> P a \<Longrightarrow> Q b \<equiv> True"]),
     ("P ?x \<longrightarrow> P ?x", ["P ?x2 \<Longrightarrow> P ?x2 \<equiv> True"]),
     ("\<forall>x. R x \<longrightarrow> P x \<longrightarrow> P x", ["R ?x3 \<Longrightarrow> P ?x3 \<Longrightarrow> P ?x3 \<equiv> True"]),
     ("\<forall>x\<in>S. P x \<longrightarrow> P x", ["?x2 \<in> S \<Longrightarrow> P ?x2 \<Longrightarrow> P ?x2 \<equiv> True"]),
@@ -806,6 +812,17 @@ in
       check_props ("flip_simps: " ^ s) ctxt
         (rules_in (Simplifier.flip_simps [mk_thm ctxt s] (Simplifier.clear_simpset ctxt)),
           expected));
+  (*going back in the search for the conditions, it would take 20^20 matches*)
+  val _ =
+    let
+      val ns = map string_of_int (1 upto 20);
+      val premises = implode o map (fn s => "P " ^ s ^ " \<Longrightarrow> ");
+      val A = "(\<And>" ^ implode_space (map (prefix "x") ns) ^ ". " ^ premises (map (prefix "x") ns) ^
+        "R b \<Longrightarrow> C)";
+    in
+      check "taken: 20 conditions of one shape"
+        (length (simpset_rules ctxt [mk_thm ctxt (A ^ " \<Longrightarrow> " ^ premises ns ^ "C")]) = 1)
+    end;
   val _ = check_props "taken: a hypothesis is no condition" ctxt
     (simpset_rules ctxt [assume_prop ctxt "P a"], ["P a \<equiv> True"]);
   val _ = check "left out: a rule made beforehand"

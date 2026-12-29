@@ -423,6 +423,12 @@ of schematic variables and further conditions of the rule. So in HOL the rules o
 `D` only. `(∀x. A x) ⟹ A a` is taken, since `∀x. A x` gives `A ?x ≡ True`, another rule. Not
 recognised is what mksimps does not split: `x ∈ S ∩ T ⟹ x ∈ S` is taken.
 
+A rule may also be taken where several of its conditions have one shape and come in another order
+than in `A`, or with others between: with `⋀x. P x ⟹ Q x ⟹ C` for `A`, `A ⟹ P a ⟹ Q a ⟹ C` is left
+out, `A ⟹ P a ⟹ P b ⟹ Q b ⟹ C` is taken. For each condition of a rule of `A ⟹ A`, the test takes the
+first condition that it matches, searching from after the one taken last and then from the start; it
+does not go back to try another, since that could take exponential time.
+
 **A rule with equal sides**, `t ≡ t` with or without conditions. The simplifier would apply it to
 the same term again and again, without end. `?x = ?x` still gives `(?x = ?x) ≡ True`.
 
