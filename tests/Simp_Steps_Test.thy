@@ -1,6 +1,6 @@
-(* Checks of the bounds on simplifier steps and calls (structures Simp_Steps, Simp_Calls).  The
-   numbers are those of section 8 of ai-artifacts/SIMP_STEP_LIMIT_PLAN.md; section 17 checks its
-   section 13.  Any failing check fails the build. *)
+(* Checks of the bounds on the steps and on the work of the simplifier (structures Simp_Steps,
+   Simp_Visits).  The numbers are those of section 8 of ai-artifacts/SIMP_STEP_LIMIT_PLAN.md;
+   section 17 checks its section 13.  Any failing check fails the build. *)
 
 theory Simp_Steps_Test
   imports Generic_Mksimps_Test_Base
@@ -594,7 +594,7 @@ end;
 \<close>
 
 
-section \<open>9. and 10. Without a counter, and under a bound that is not reached\<close>
+section \<open>9. and 10. Without a counter, and under bounds that are not reached\<close>
 
 text \<open>The results were recorded on Isabelle2026 without the feature, with the simpset of \<open>Main\<close>;
   each is the right-hand side that \<open>Simplifier.asm_full_rewrite\<close> gives, printed.\<close>
@@ -637,14 +637,16 @@ in
     baseline |> List.app (fn (input, expected) =>
       let
         val eq = rewrite ctxt input;
-        val bounded = Simp_Steps.limited 1000000 (fn ctxt' => rewrite ctxt' input) ctxt;
+        val bounded =
+          Simp_Steps.limited 1000000
+            (Simp_Visits.limited 1000000 (fn ctxt' => rewrite ctxt' input)) ctxt;
         val ((_, n), events) = Events.logged (counted (fn ctxt' => rewrite ctxt' input)) ctxt;
       in
         check_showing ("9: " ^ input) (fn () => result eq) (result eq = expected);
         check ("10: " ^ input)
           (case bounded of
-            SOME eq' => Thm.prop_of eq' aconv Thm.prop_of eq
-          | NONE => false);
+            SOME (SOME eq') => Thm.prop_of eq' aconv Thm.prop_of eq
+          | _ => false);
         check_showing ("7: events of " ^ input)
           (fn () => string_of_int n ^ " steps, events: " ^ commas events)
           (length (filter (fn e => e = "made") events) <= n andalso n < length events)
@@ -816,18 +818,18 @@ in
     let
       val seen = Unsynchronized.ref NONE;
       val result =
-        Simp_Calls.limited 5 (fn ctxt1 =>
+        Simp_Visits.limited 5 (fn ctxt1 =>
           ending 30 (fn ctxt2 =>
             let
               val (ctxt3, read) = Simp_Steps.meter ctxt2;
               val _ = steps 3 ctxt3;
               val _ = try Simp_Steps.reach_bound ctxt3;
             in
-              seen := SOME (read (), Simp_Steps.room ctxt3, Simp_Calls.room ctxt3)
+              seen := SOME (read (), Simp_Steps.room ctxt3, Simp_Visits.room ctxt3)
             end) ctxt1) ctxt;
     in
       check "reach_bound: the run ends" (result = SOME Reached);
-      check "reach_bound: a meter and the calls count nothing"
+      check "reach_bound: a meter and the visits count nothing"
         (! seen = SOME (3, SOME ~1, SOME 5))
     end;
 end;
@@ -1066,45 +1068,45 @@ end;
 \<close>
 
 
-section \<open>17. The calls of the simplifier: \<open>Simp_Calls\<close>\<close>
+section \<open>17. The work of the simplifier: \<open>Simp_Visits\<close>\<close>
 
 definition lev :: "nat \<Rightarrow> bool" where "lev n \<longleftrightarrow> True"
 definition ends :: bool where "ends \<longleftrightarrow> True"
+definition big :: "nat \<Rightarrow> bool" where "big n \<longleftrightarrow> True"
+definition dbl :: "nat \<Rightarrow> nat \<Rightarrow> nat" where "dbl k x = 0"
+definition twice :: "nat \<Rightarrow> nat" where "twice x = x + x"
 consts link1 :: "nat \<Rightarrow> bool"  link2 :: "nat \<Rightarrow> nat \<Rightarrow> bool"  link3 :: "nat \<Rightarrow> nat \<Rightarrow> bool"
 
 lemma lev_1: "lev n \<Longrightarrow> never n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
 lemma lev_2: "lev n \<Longrightarrow> g n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
 lemma chain: "link1 x \<Longrightarrow> link2 x y \<Longrightarrow> link3 y z \<Longrightarrow> never 0 \<Longrightarrow> ends"
   by (simp add: ends_def)
-lemma split_ping_zero: "(if x = 0 then ok x else ok x) \<Longrightarrow> ping x = 0" by (simp add: ping_def)
+lemma dbl_Suc: "dbl (Suc k) x = dbl k (x + x)" by (simp add: dbl_def)
+lemma big_if: "big (if c then x + x else y) \<Longrightarrow> big (if c then x else y)" by (simp add: big_def)
 
 ML \<open>
 local
   val ctxt = \<^context>;
   val ct = \<^cterm>\<open>ping n\<close>;
 
-  (*f with meters for calls and steps: what it gave, the counts, the events*)
+  (*f with meters for both kinds of events: what it gave, the two counts*)
   fun metered f =
     let
-      val (ctxt1, calls) = Simp_Calls.meter ctxt;
+      val (ctxt1, visits) = Simp_Visits.meter ctxt;
       val (ctxt2, steps) = Simp_Steps.meter ctxt1;
-      val (x, events) = Events.logged f ctxt2;
-    in (x, calls (), steps (), events) end;
+      val x = f ctxt2;
+    in (x, visits (), steps ()) end;
 
-  fun runs events = length (filter (fn e => e = "run") events);
+  fun count_of f = #2 (metered f);
 
-  (*each call counts, and nothing else does: the count is also the number of runs traced*)
-  fun calls_exactly k name f =
-    let val (x, n, _, events) = metered f in
-      check_showing ("17: " ^ string_of_int k ^ " calls: " ^ name)
-        (fn () => string_of_int n ^ " calls, events: " ^ commas events)
-        (n = k andalso runs events = k);
-      x
-    end;
+  fun counts_exactly k name f =
+    let val n = count_of f
+    in check_showing ("17: " ^ name) (fn () => string_of_int n) (n = k) end;
 
   fun rewrite_by ths ct ctxt' = Simplifier.rewrite (basic_ss ths ctxt') ct;
   fun simp_goal ss goal ctxt' = the (SINGLE (asm_full_simp_tac (ss ctxt') 1) (Goal.init goal));
-  val split_if = Splitter.add_split @{thm if_split};
+
+  fun sucs k = funpow k (Thm.apply \<^cterm>\<open>Suc\<close>) \<^cterm>\<open>n::nat\<close>;
 
   (*two rules for each level, whose conditions fail*)
   fun levels n =
@@ -1129,104 +1131,146 @@ local
     simp_goal (basic_ss [] #> Simplifier.set_loop (fn ctxt'' => resolve_tac ctxt'' [asm_rl]))
       \<^cprop>\<open>never n\<close> ctxt';
 
-  (*both bounds at once, on counters of their own*)
-  fun limited_both n m f ctxt' =
-    Simp_Steps.limited_alone n (Simp_Calls.limited_alone m f) ctxt' |> Option.join;
+  (*a part in normal form that doubles at each step; a condition in which the part that the
+    congruence rule leaves alone doubles*)
+  fun doubling k =
+    rewrite_by @{thms dbl_Suc}
+      (Thm.cterm_of ctxt (\<^term>\<open>dbl\<close> $ HOLogic.mk_nat k $ \<^term>\<open>n::nat\<close>));
+  fun doubling_condition ctxt' =
+    Simplifier.rewrite (basic_ss @{thms big_if} ctxt' |> Simplifier.add_cong @{thm if_weak_cong})
+      \<^cterm>\<open>big (if C then m else n)\<close>;
+
+  (*two two ... two f n, with two occurring k times, where two g x = g (g x): beta steps only*)
+  fun tower k =
+    let
+      val natT = \<^Type>\<open>nat\<close>;
+      fun two T = Abs ("g", T --> T, Abs ("x", T, Bound 1 $ (Bound 1 $ Bound 0)));
+      val twos = map (fn i => two (funpow i (fn T => T --> T) natT)) (k - 1 downto 0);
+    in rewrite_by [] (Thm.cterm_of ctxt (foldl1 (op $) (twos @ [\<^term>\<open>f\<close>, \<^term>\<open>n::nat\<close>]))) end;
+
+  (*f with at most n steps and at most n events of Simp_Visits, on counters of its own*)
+  fun limited_alone n f ctxt' =
+    Simp_Steps.limited_alone n (Simp_Visits.limited_alone n f) ctxt' |> Option.join;
 in
-  (*what counts as a call*)
-  val _ = calls_exactly 1 "a rewrite" (rewrite_by @{thms ping_zero} ct);
+  (*visits, and the nodes of the term of each call*)
+  val _ = counts_exactly (5 + 3) "no rule" (rewrite_by [] \<^cterm>\<open>ok (ping n)\<close>);
+  val _ = counts_exactly (7 + 3) "a rule" (rewrite_by @{thms ping_pong} \<^cterm>\<open>ok (ping n)\<close>);
   val _ =
-    calls_exactly 1 "a goal with premises"
-      (simp_goal (basic_ss []) \<^cprop>\<open>a = b \<Longrightarrow> ok b \<Longrightarrow> never a\<close>);
+    counts_exactly (10 + 3 + 3) "a condition that fails"
+      (rewrite_by @{thms never_ping_pong} \<^cterm>\<open>ok (ping n)\<close>);
+
+  (*the nodes that a change adds: by a step 3 to 5; by a beta step 9 to 11*)
   val _ =
-    calls_exactly 3 "a goal of which the looper makes two subgoals"
-      (simp_goal
-        (basic_ss [] #> Simplifier.set_loop (fn ctxt' => resolve_tac ctxt' @{thms conjI}))
-        \<^cprop>\<open>never n \<and> never m\<close>);
-  val _ = calls_exactly 2 "a condition that is proved" (rewrite_by @{thms ok ok_ping_zero} ct);
-  val _ = calls_exactly 2 "a condition that fails" (rewrite_by @{thms ok_ping_zero} ct);
+    counts_exactly (8 + 3 + 2) "a step that makes the term larger"
+      (rewrite_by @{thms twice_def} \<^cterm>\<open>twice (Suc n)\<close>);
   val _ =
-    calls_exactly 2 "a condition that a premise closes"
+    counts_exactly (22 + 9 + 2) "a beta step that makes the term larger"
+      (rewrite_by [] (Thm.apply \<^cterm>\<open>\<lambda>x::nat. x + x\<close> (sucs 4)));
+
+  (*the same where the head becomes an abstraction by a step: 1 to 4 by the step, 9 to 11 by the
+    beta step; a step that makes the term smaller, here 2 to 1, adds nothing*)
+  val _ =
+    counts_exactly (38 + 6 + 3 + 2) "a beta step after a step at the head"
+      (rewrite_by @{thms twice_def [abs_def]} (Thm.apply \<^cterm>\<open>twice\<close> (sucs 4)));
+  val _ =
+    counts_exactly (4 + 2) "a step that makes the term smaller" (rewrite_by @{thms ping_zero} ct);
+
+  (*under two congruence rules: three calls, whose terms have 5, 6 and 5 nodes (the premises are
+    fc (twice (Suc n)) \<equiv> ?y and twice (Suc n) \<equiv> ?y); in each of them the term gets 2 nodes larger*)
+  val _ =
+    counts_exactly (20 + (5 + 6 + 5) + 3 * 2) "nested congruence rules"
       (fn ctxt' =>
         Simplifier.rewrite
-          (basic_ss @{thms ok_ping_zero} ctxt' |> Simplifier.add_prems @{thms ok}) ct);
+          (basic_ss @{thms twice_def} ctxt' |> Simplifier.add_cong @{thm fc_cong})
+          \<^cterm>\<open>fc (fc (twice (Suc n)))\<close>);
+
+  (*a call whose term is larger than the bound does not start: no run is traced*)
   val _ =
-    calls_exactly 3 "a condition that the looper splits"
-      (fn ctxt' =>
-        Simplifier.rewrite (basic_ss @{thms simp_thms ok split_ping_zero} ctxt' |> split_if) ct)
-    |> (fn eq => check "17: the split condition is proved" (not (Thm.is_reflexive eq)));
-  val _ =
-    calls_exactly 2 "a premise of a congruence rule"
-      (fn ctxt' =>
-        Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_cong @{thm if_weak_cong})
-          \<^cterm>\<open>if ok n then m else n\<close>);
+    check "17: at most 2 events, 3 nodes"
+      (case Events.logged (Simp_Visits.counting 2 (rewrite_by [] \<^cterm>\<open>ok (ping n)\<close>)) ctxt of
+        ((Exn.Exn Simp_Visits.EXCEEDED, 3), []) => true
+      | _ => false);
+
+  (*a simplification started inside counts on the enclosing counter, 3 visits and 2 nodes; under
+    limited_alone it does not*)
   val _ =
     let
       val nested = rewrite_by [] \<^cterm>\<open>pong n\<close>;
-      val simproc =
-        Simplifier.make_simproc ctxt
-         {name = "nested", kind = Simplifier.Simproc, lhss = [\<^term>\<open>ping x\<close>],
-          proc = fn _ => fn ctxt' => fn _ => (nested ctxt'; NONE), identifier = []};
-      val solver =
-        Simplifier.mk_solver "nested" (fn ctxt' => fn _ => fn st => (nested ctxt'; no_tac st));
-      val add_nested_handler =
-        add_handler "nested" {patterns = [\<^prop>\<open>ok x\<close>], priority = 0, kept = true}
-          (fn ctxt' => fn _ => (nested ctxt'; NONE));
+      fun by_simproc f ctxt' =
+        let
+          val simproc =
+            Simplifier.make_simproc ctxt
+             {name = "nested", kind = Simplifier.Simproc, lhss = [\<^term>\<open>ping x\<close>],
+              proc = fn _ => fn ctxt'' => fn _ => (f ctxt''; NONE), identifier = []};
+        in ignore (Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_proc simproc) ct) end;
+      fun by_solver f ctxt' =
+        let
+          val solver =
+            Simplifier.mk_solver "nested" (fn ctxt'' => fn _ => fn st => (f ctxt''; no_tac st));
+        in
+          ignore (simp_goal (basic_ss [] #> Simplifier.set_unsafe_solver solver)
+            \<^cprop>\<open>never n\<close> ctxt')
+        end;
+      fun by_looper f ctxt' =
+        ignore (simp_goal
+          (basic_ss [] #> Simplifier.set_loop (fn ctxt'' => fn _ => fn st => (f ctxt''; no_tac st)))
+          \<^cprop>\<open>never n\<close> ctxt');
+      fun by_handler f ctxt' =
+        ignore (simp_goal
+          (basic_ss [] #>
+            add_handler "nested" {patterns = [\<^prop>\<open>ok x\<close>], priority = 0, kept = true}
+              (fn ctxt'' => fn _ => (f ctxt''; NONE)))
+          \<^cprop>\<open>ok n \<Longrightarrow> never n\<close> ctxt');
     in
-      calls_exactly 2 "a simplification that a simproc starts"
-        (fn ctxt' => Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_proc simproc) ct);
-      calls_exactly 2 "a simplification that a solver starts"
-        (simp_goal (basic_ss [] #> Simplifier.set_unsafe_solver solver) \<^cprop>\<open>never n\<close>);
-      calls_exactly 2 "a simplification that a mksimps handler starts"
-        (simp_goal (basic_ss [] #> add_nested_handler) \<^cprop>\<open>ok n \<Longrightarrow> never n\<close>)
+      [("a simproc", by_simproc), ("a solver", by_solver), ("a looper", by_looper),
+        ("a mksimps handler", by_handler)]
+      |> List.app (fn (name, by) =>
+        let val [inside, alone, nothing] = map (count_of o by)
+          [ignore o nested, ignore o limited_alone 100 nested, K ()]
+        in
+          check_showing ("17: a simplification that " ^ name ^ " starts")
+            (fn () => commas (map string_of_int [inside, alone, nothing]))
+            (inside = nothing + 5 andalso alone = nothing)
+        end)
     end;
+
+  (*work without a step ends at a bound; the refused event counts*)
   val _ =
-    calls_exactly 1 "a condition whose prover starts no simplification"
-      (fn ctxt' =>
-        rewrite_rule ctxt' [@{thm ok_ping_zero [THEN eq_reflection]}] @{thm refl [of "ping n"]});
+    [("conditions that fail", ignore o levels 30), ("a looper", ignore o looping),
+      ("backtracking", ignore o links 6)]
+    |> List.app (fn (name, f) =>
+      let val ((result, count), _, steps) = metered (Simp_Visits.counting 1000 f) in
+        check_showing ("17: at most 1000 events: " ^ name)
+          (fn () => string_of_int count ^ " events, " ^ string_of_int steps ^ " steps")
+          (count = 1001 andalso steps = 0 andalso
+            (case result of Exn.Exn Simp_Visits.EXCEEDED => true | _ => false))
+      end);
 
-  (*twice as many calls with each level; for one rule, 1 call for the term and 1 + k + k^2 + k^3
-    attempts at its four conditions*)
-  val _ = calls_exactly 31 "conditions that fail, 4 levels" (levels 4);
-  val _ = calls_exactly 41 "backtracking through the conditions of one rule" (links 3);
+  (*so do rewriting without end, terms that double, and beta steps*)
+  val _ =
+    [("rewriting", spin), ("a part in normal form that doubles", ignore o doubling 60),
+      ("a condition that doubles", ignore o doubling_condition),
+      ("beta steps", ignore o tower 4)]
+    |> List.app (fn (name, f) =>
+      check ("17: at most 4000 events: " ^ name) (is_none (Simp_Visits.limited 4000 f ctxt)));
 
-  (*work without a step: each of them ends at a bound on the calls; the refused call counts, and
-    does nothing*)
-  fun ends_at_bound name f =
-    let val ((result, count), _, steps, events) = metered (Simp_Calls.counting 100 f) in
-      check_showing ("17: at most 100 calls: " ^ name)
-        (fn () => string_of_int count ^ " calls, " ^ string_of_int (runs events) ^ " runs, " ^
-          string_of_int steps ^ " steps")
-        (count = 101 andalso runs events = 100 andalso steps = 0 andalso
-          (case result of Exn.Exn Simp_Calls.EXCEEDED => true | _ => false))
+  (*what ends within the bound*)
+  val _ =
+    check "17: a result within the bound"
+      (Option.map (Thm.term_of o Thm.rhs_of)
+        (limited_alone 100 (rewrite_by @{thms ok ok_ping_zero} ct) ctxt) = SOME \<^term>\<open>0::nat\<close>);
+
+  (*a run alone for the visits only: its steps still count around it; limited_alone: nothing does*)
+  val _ =
+    let
+      fun around f =
+        let val ((), visits, steps) = metered (ignore o f (rewrite_by @{thms ping_zero} ct))
+        in (visits, steps) end;
+    in
+      check "17: alone for the visits: the step counts"
+        (around (Simp_Visits.limited_alone 100) = (0, 1));
+      check "17: alone for both kinds" (around (limited_alone 100) = (0, 0))
     end;
-  val _ = ends_at_bound "conditions that fail" (levels 30);
-  val _ = ends_at_bound "a looper" looping;
-  val _ = ends_at_bound "backtracking" (links 6);
-
-  (*both bounds: either one ends the work, also where f swallows the refusal*)
-  val _ =
-    check "17: both bounds, what ends"
-      (Option.map (fn eq => Thm.term_of (Thm.rhs_of eq))
-        (limited_both 10 10 (rewrite_by @{thms ok ok_ping_zero} ct) ctxt) = SOME \<^term>\<open>0::nat\<close>);
-  val _ = check "17: both bounds, steps" (is_none (limited_both 20 1000 spin ctxt));
-  val _ = check "17: both bounds, calls" (is_none (limited_both 1000 20 (levels 30) ctxt));
-  val _ =
-    check "17: both bounds, a refusal swallowed"
-      (is_none (limited_both 20 1000 (try spin) ctxt) andalso
-        is_none (limited_both 1000 20 (try (levels 30)) ctxt));
-
-  (*the counters around, of both kinds, are not touched*)
-  val _ =
-    check "17: both bounds, inside bounded runs"
-      (Simp_Steps.limited 5 (Simp_Calls.limited 5 (fn ctxt' =>
-          let
-            val results =
-             [is_some (limited_both 10 10 (rewrite_by @{thms ping_zero} ct) ctxt'),
-              is_some (limited_both 20 1000 spin ctxt'),
-              is_some (limited_both 1000 20 (levels 30) ctxt')];
-          in (results, Simp_Steps.count ctxt', Simp_Calls.count ctxt') end)) ctxt =
-        SOME (SOME ([true, false, false], SOME 0, SOME 0)));
 end;
 \<close>
 

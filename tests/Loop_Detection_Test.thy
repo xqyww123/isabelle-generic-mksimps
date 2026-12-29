@@ -234,17 +234,26 @@ val _ =
         Simplifier.rewrite (loop_ss @{thms fg} [] ctxt') \<^cterm>\<open>lf a\<close>)) ctxt)
     |> (fn SOME (NONE, th) => result ctxt th = "lg a" | _ => false));
 
-(*a bound on the calls alone leaves the error; with a bound on the steps too, NONE*)
+(*a bound on the visits alone, and bounds on both kinds, nested either way: the run with less room
+  ends, with these numbers also under "none"*)
 val _ =
   let
     fun rewrite ctxt' = Simplifier.rewrite (rec_ss ctxt') \<^cterm>\<open>lr a\<close>;
-    val limited = Simp_Calls.limited 150 rewrite;
+    val steps = Simp_Steps.limited;
+    val visits = Simp_Visits.limited;
+    (*which run ends: 0 the outer one, 1 the inner one, 2 none*)
+    fun ending outer inner ctxt' =
+      (case outer (inner rewrite) ctxt' of
+        NONE => 0
+      | SOME NONE => 1
+      | SOME (SOME _) => 2);
   in
-    check "f x = g (f x) under a bound on the calls: the error"
-      (case collect (fn () => limited ctxt) of
-        (Exn.Exn (ERROR msg), []) => "ERROR: " ^ msg = rec_text
-      | _ => false);
-    check "f x = g (f x) under both bounds: NONE" (is_none (#1 (bounded 150 limited ctxt)))
+    check "f x = g (f x) under a bound on the visits: NONE" (is_none (visits 150 rewrite ctxt));
+    ["skip", "none"] |> List.app (fn value =>
+      check_showing ("f x = g (f x) under both bounds: " ^ value) (fn () => "")
+        (map (fn e => e (detection value ctxt))
+          [ending (steps 4000) (visits 150), ending (visits 4000) (steps 150),
+            ending (steps 150) (visits 4000), ending (visits 150) (steps 4000)] = [1, 1, 0, 0]))
   end;
 
 (*in a bounded run, the text of the error is traced once and the run gives NONE*)

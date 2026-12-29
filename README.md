@@ -15,8 +15,8 @@ theorem one step, as HOL's mksimps function does, and dispatches each part again
 `group x` also sees the `group G` inside a premise `group G ∧ x ∈ carrier G`. The rules HOL
 produces are the same as without this package.
 
-The package also carries independent facilities for ML code, bounds on the numbers of simplifier
-steps and of simplifier calls (structures `Simp_Steps` and `Simp_Calls`) and
+The package also carries independent facilities for ML code, bounds on the steps and on the work of
+the simplifier (structures `Simp_Steps` and `Simp_Visits`) and
 `Simplifier.reset_simp_depth`, and a loop detection for the simplifier, off by default: where its
 rewriting repeats itself, it can leave the cycle and go on, or raise an exception at once. And a
 simpset leaves out rewrite rules that say nothing, such as those of `A ⟹ A` and
@@ -78,7 +78,7 @@ not count). `assumed_prems ctxt` gives those premises, the ones that assume thei
 theorems in the order of `Simplifier.prems_of ctxt`. A nested simplification with another simpset
 has its own premises; add the outer ones with `Simplifier.add_prems` to keep them usable there.
 
-## Bounds on the numbers of simplifier steps and calls
+## Bounds on the steps and on the work of the simplifier
 
 ```ML
 exception Simp_Steps.EXCEEDED
@@ -228,58 +228,91 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   there is a failed proof. Compute first, state afterwards.
 - **Code that catches `EXCEEDED` must not retry forever.**
 
-### A bound on the number of simplifier calls
+### A bound on the work of the simplifier
 
 ```ML
-structure Simp_Calls : BOUNDED_COUNT  (*the same functions as Simp_Steps*)
+structure Simp_Visits : BOUNDED_COUNT  (*the same functions as Simp_Steps*)
 ```
 
 Work that changes nothing takes no step, and it can be very long. With two conditional rules for
 each level of conditions, the number of attempts doubles with each level. Within one rule, each
-further solution of a condition tries the later conditions again, so the number of attempts can be
-exponential in the number of conditions. A looper that gives back its subgoal never ends.
-`Simp_Calls` bounds such work. Its event is one call of the simplifier
-(`Raw_Simplifier.rewrite_cterm`), counted at its start:
+further solution of a condition tries the later conditions again. A looper that gives back its
+subgoal never ends. A bound on `Simp_Visits` ends such work, and also rewriting that never ends: one
+bound alone ends every simplification, but for a single ML function that does not return (see "What is
+not bounded"). An event is a visit or a node:
 
-- `simp` on a subgoal is one call, and one more for each subgoal that a looper makes;
-- a condition of a conditional rule and a premise of a congruence rule count as `simp` on a subgoal,
-  for each attempt to prove them, also when they fail or a premise of the goal closes them at once;
-  under `unfold` and `rewrite_rule`, whose prover starts no simplification, they count nothing;
-- a simplification that a simproc, a solver or a mksimps handler starts is a call;
-- the premises of the goal, which `asm_full_simp_tac` simplifies too, are part of its call.
+- **A visit.** The simplifier goes through a term from the outside in, and rewrites it from the inside
+  out. Each time it enters a term at a position is a visit. A position is visited once, and again
+  after each step of a rewrite rule and each beta step there; after a change of a premise of the goal,
+  the premises before it are visited again too. Parts of a result that the simplifier knows to be in
+  normal form, and parts that a congruence rule leaves alone, are not visited.
+- **A node** (`size_of_term`: a constant, a variable or an abstraction) of the term with which a call of
+  the simplifier begins, and a node by which a step or a beta step makes the term larger. `simp` on a
+  subgoal is a call, and so is each attempt at a condition of a conditional rule or at a premise of a
+  congruence rule (but not under `unfold` and `rewrite_rule`, whose prover starts no simplification),
+  each subgoal that a looper makes, and a simplification that a simproc, a solver or a mksimps handler
+  starts. Nodes count whether they are visited or not, since parts that are not visited cost time too.
 
-"How steps are counted and refused" and "Rules for callers" hold for it with "call" in place of
-"step". A step does not count on a counter of calls, nor a call on a counter of steps, and each
-function acts on the counters of its own structure only: inside `Simp_Steps.limited_alone`, a
-counter of calls in `ctxt` still counts the calls of `f` and can end `f`. Work that is to count on
-no enclosing counter needs `limited_alone` or `counting_alone` of both structures, and a context
-made afresh needs `inherit` of both.
+For example, with a simpset without congruence rules:
 
-A bound on both ends every simplification, but for what is listed below. The result is `NONE` if
-either bound is reached, and the counters of `ctxt` are not touched:
+| term | rule | visits | nodes | count |
+|---|---|---|---|---|
+| `P (f a)` | none | 5: the term, `P`, `f a`, `f`, `a` | 3 | 8 |
+| `P (f a)` | `f x = g x` | 7: `g a` and `g` again; `a` is in normal form | 3 | 10 |
+| `P (f a)` | `Q x ⟹ f x = g x`, where `Q a` cannot be proved | 10: 5 more for the condition `Trueprop (Q a)` | 3 + 3 | 16 |
+
+The size is counted for each call, so a node under `d` nested congruence rules counts `d + 1` times:
+`A₁ ⟶ ... ⟶ Aₖ ⟶ C`, simplified with `imp_cong`, counts about `k/2` times its size. Each of these calls
+goes through its whole term.
+
+"How steps are counted and refused" and "Rules for callers" hold for `Simp_Visits` with "event" in
+place of "step". A step does not count on a counter of `Simp_Visits`, nor an event of `Simp_Visits` on
+a counter of steps, and each function acts on the counters of its own structure only: inside
+`Simp_Visits.limited_alone`, a counter of steps in `ctxt` still counts the steps of `f` and can end `f`.
+Work that is to count on no enclosing counter needs `limited_alone` or `counting_alone` of both
+structures, and a context made afresh needs `inherit` of both:
 
 ```ML
-(*f with at most n steps and at most m calls*)
-Simp_Steps.limited_alone n (Simp_Calls.limited_alone m f) ctxt |> Option.join
+(*f with at most n events; the counters of ctxt, of both kinds, are not touched*)
+Simp_Steps.limited_alone n (Simp_Visits.limited_alone n f) ctxt |> Option.join
 ```
 
-To choose a bound on the calls: `asm_full_simp_tac` with the simpset of `Main`, on a sample of 2033
-statements of theorems of `Main` as goals (4 that took over 0.5 s left out), made 1 call in the
-median and at most 70 in 99% of them; none of the 521 that it proved took more than 200.
+A simplification makes no more steps than visits, so here the bound on the visits is the one that ends
+it.
+
+To choose a bound: `asm_full_simp_tac` with the simpset of `Main`, on a sample of 1017 statements of
+theorems of `Main` as goals (each cut off after 0.5 s), counted 54 events in the median and at most 3498
+in 99% of them. An event took 4.0 µs in the median, and between 1.8 and 11.8 µs in 98% of the goals.
+Arithmetic on numerals counts much: with the simpset of `HOL-Computational_Algebra.Primes`,
+`prime (7::nat)` counted 1488 events and `prime (13::nat)` 4438.
+A term with more nodes than the bound is refused at once.
 
 ### What is not bounded
 
-- With a bound on the steps only, work that changes nothing: conditional rules whose conditions fail,
-  again and again down to `simp_depth_limit`; backtracking through the conditions of one rule; and a
-  looper that keeps making subgoals on which nothing is changed. A bound on the calls ends all three.
-- A single ML procedure that does not return: the body of a simproc or congruence procedure, a
-  solver, a looper, a mksimps function or handler, a term order, and the prover of conditions and
-  congruence premises (in the simp tactics, the subgoaler), apart from the steps and calls it makes.
+A bound on `Simp_Visits` bounds the size of the terms and ends every simplification, but for a single ML
+function that does not return. The following can still take long, some of it within one event:
+
+- Beta normal forms that the kernel makes in one operation. Where a congruence rule is applied, the
+  whole term there is brought into beta normal form, the parts that the rule leaves alone included.
+  These beta steps are not counted; what they add is, once they are done. Where beta redexes are nested
+  in such a term, the number of these steps can grow exponentially with the nesting, or faster. With the
+  simpset of `Main` and `Let_def`, a bound of 4000 ends the simplification of
+  `let f = λx. h x x in if c then f (f (... a)) else b` after 9 ms with `f` applied 15 times, and after
+  72 ms with 18; each further application doubles the time.
+- A single ML function that the simplifier was given, apart from the steps and events it makes: the body
+  of a simproc or congruence procedure, a solver, a looper, a subgoaler, a mksimps function or handler, a
+  term order.
+- Many premises: the work for them grows with the square of their number. With `HOL_basic_ss`, a goal of
+  600 atomic premises counted 3606 events and took 240 ms.
 - Backtracking in a prover that starts no simplification, such as that of `unfold`. It ends, but the
   number of attempts for one rule can be exponential in the number of its conditions.
-- The cost of one step or call: terms may grow, so a bound on the number is not a bound on time or
-  memory.
+- Work on large types: their size is not counted.
 - Rewriting outside the simplifier (`Pattern.rewrite_term`, loops of `Conv` combinators).
+
+A bound on the steps alone also leaves open beta steps, which always end but can be very many, and all
+work that changes nothing: conditional rules whose conditions fail, again and again down to
+`simp_depth_limit`; backtracking through the conditions of one rule; and a looper that keeps making
+subgoals on which nothing is changed. Under it terms may grow, so it is not a bound on time or memory.
 
 ### Counters for another kind of event
 
@@ -287,12 +320,12 @@ median and at most 70 in 99% of them; none of the 521 that it proved took more t
 signature BOUNDED_COUNT
 functor Bounded_Count(exception EXCEEDED): BOUNDED_COUNT
 structure Simp_Steps = Bounded_Count(exception EXCEEDED)
-structure Simp_Calls = Bounded_Count(exception EXCEEDED)
+structure Simp_Visits = Bounded_Count(exception EXCEEDED)
 ```
 
-The counters are not tied to the simplifier: `Simp_Steps` and `Simp_Calls` are instances of the
-functor `Bounded_Count`, and the simplifier is the caller of their `step`. A package that has to
-bound its own work, counted in events of its own, makes another instance, with its own counters in
+The counters are not tied to the simplifier: `Simp_Steps` and `Simp_Visits` are instances of the
+functor `Bounded_Count`, and the simplifier only calls their functions. A package that has to bound
+its own work, counted in events of its own, makes another instance, with its own counters in
 the context and its own exception, or an exception that it has already:
 
 ```ML
@@ -383,15 +416,16 @@ and congruence premises (in HOL, for example, the condition of `if` under `if_we
 
 - Otherwise `u` recurs inside its own result, which has no normal form: an error that lists the
   steps (`The simplifier cannot simplify "f a", since this rewrite step needs "f a" simplified
-  again:`). In a run bounded by `Simp_Steps`, its open counters are filled first, so that
-  `Simp_Steps.limited` gives `NONE` as with `"none"`; a bound on the calls alone leaves the error.
+  again:`). In a run bounded by `Simp_Steps` or `Simp_Visits`, its open counters are filled first, so
+  that its `limited` gives `NONE` as with `"none"`. With bounds on both, those of the kind with less
+  room are filled; with `"none"` the other bound may be the one reached first.
 
 ### With `"error"`
 
 Both kinds of loops raise `LOOP`, wherever the simplifier meets them, also in a call started inside. No
 warning is given; under `simp_trace` the text "The simplifier cannot simplify …" is traced. `LOOP` has
-nothing to do with the bounds on steps and calls: `Simp_Steps.limited` passes it on, and counts only the
-steps made. Code between the loop and the caller that catches every exception, such as `try` in a
+nothing to do with the bounds: `Simp_Steps.limited` and `Simp_Visits.limited` pass it on, and count only
+what was done. Code between the loop and the caller that catches every exception, such as `try` in a
 simproc, treats it as a failure of its own work, and the simplification goes on.
 
 `catch_loop f g ()` is the result of `f ()`, or that of `g ()` if `f ()` raises `LOOP`. For example, `NONE`
@@ -457,7 +491,7 @@ given) goes on from that depth, so `simp_depth_limit` leaves it fewer nested con
 and under a lowered limit possibly none, than the same simplification started outside.
 `reset_simp_depth ctxt` is `ctxt` with its simpset at depth 0 and a new flag for the tracing of
 `simp_trace_depth_limit`: `simp_depth_limit` treats a simplification with it as one started
-outside (open counters still count its steps and calls). `simp_depth_limit` no longer cuts a
+outside (open counters still count what it does). `simp_depth_limit` no longer cuts a
 recursion through it; code that starts it again from inside must end by itself.
 
 ## The name and the identity of a solver
