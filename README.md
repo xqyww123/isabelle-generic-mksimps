@@ -87,7 +87,7 @@ Simp_Steps.limited : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 Simp_Steps.meter : Proof.context -> Proof.context * (unit -> int)
 Simp_Steps.step : Proof.context -> unit
 Simp_Steps.charge : int -> Proof.context -> unit
-Simp_Steps.reach_bound : Proof.context -> 'a
+Simp_Steps.reach_bound : int -> Proof.context -> 'a
 Simp_Steps.room : Proof.context -> int option
 Simp_Steps.count : Proof.context -> int option
 Simp_Steps.inherit : Proof.context -> Proof.context -> Proof.context
@@ -149,8 +149,8 @@ When `f` ends, `limited` looks at the counters only, whatever `f` did:
 So code that catches `EXCEEDED` (`try`, `can`) cannot turn a run that reached its bound into a
 result. Nested runs each have their own bound: when `limited 100` reaches its bound inside
 `limited 10000`, the inner one returns `NONE` and the outer one goes on, with 101 more steps on
-its counter. With the same `N` everywhere, a nested `limited N` never returns `NONE` itself:
-`EXCEEDED` passes through it, and the outermost one returns `NONE`.
+its counter. With the same `N` everywhere, no counted step makes a nested `limited N` return `NONE`
+itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
 
 - `counting N f ctxt` runs `f` as `limited N f ctxt` does, but gives no verdict: it returns what
   `f` gave or raised (an interrupt passes through) and what the new counter counted, `N + 1`
@@ -162,11 +162,12 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
 - `step ctxt` counts one step, as the simplifier does.
 - `charge k ctxt` (`k ≥ 0`) counts `k` steps at once, up to the first refused one. If a counter has
   already reached its bound it raises `EXCEEDED` and counts nothing, also for `k = 0`.
-- `reach_bound ctxt` ends work that is known not to end within the room of its counters, without
-  doing it. The counter with the least room (each of them, if several have it) has then reached its
-  bound, no other counter changes, and `EXCEEDED` is raised. So the `limited` that the work would
-  have ended gives `NONE`, and the runs around it go on with the room they had. Use it on a context
-  with a bound: on another one nothing handles the `EXCEEDED`.
+- `reach_bound n ctxt` ends work that is known not to end within `n` steps, without doing it. Of the
+  counters with room for at most `n` steps, the innermost has then reached its bound, no other
+  counter changes, and `EXCEEDED` is raised. So the `limited` of that counter gives `NONE`, unless
+  one around it has reached its bound already, and the runs around it go on with the room they had,
+  also one with less room. Use it only where `room ctxt` is at most `n`: elsewhere there is no such
+  counter, and nothing handles the `EXCEEDED`.
 - `room ctxt` is the greatest `k` that `charge k ctxt` counts without `EXCEEDED`: the least, over
   the counters of `ctxt` that have a bound `N`, of `N` minus what that counter has counted. It is
   `0` where the next step is refused, `-1` once a counter has reached its bound, and `NONE` where
@@ -183,8 +184,8 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   alone, and no step counter of `ctxt` counts them or ends `f`, also where one of them has reached
   its bound. They are the only way to leave the open counters of a context: no other operation takes
   an open counter away.
-- `inherit from to` adds the open counters of `from` that `to` lacks, in front of those of `to`;
-  none of `to` is taken away.
+- `inherit from to` adds the open counters of `from` that `to` lacks, in front of those of `to`, as
+  the inner ones; none of `to` is taken away.
 
 ### Rules for callers
 
@@ -209,7 +210,7 @@ its counter. With the same `N` everywhere, a nested `limited N` never returns `N
   up outside both. Then a hit leaves on every counter what a miss leaves, and ends as the miss
   ends.
   This does not hold for a filling that depends on the room of the counters around it, as one does
-  that calls `reach_bound` in a bounded run of its own: the stored count does not show it. Run such a
+  that asks `room`, for example to call `reach_bound`: the stored count does not show it. Run such a
   filling in `limited_alone`, store its result, and then `charge` its count as on a hit.
 
   ```ML

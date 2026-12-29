@@ -781,24 +781,25 @@ local
     in (the (! seen), ! steps_seen, is_reached result) end;
 in
   val _ =
-    check "reach_bound: the inner run has the least room, the outer one goes on with its room"
-      (world (400, 20, 30) Simp_Steps.reach_bound = (Reached, SOME 20, false));
+    check "reach_bound: the inner run has room for at most n, the outer one goes on with its room"
+      (world (400, 20, 30) (Simp_Steps.reach_bound 30) = (Reached, SOME 20, false));
   val _ =
     check "charge in its place counts on the outer run too"
       (world (400, 20, 30) (Simp_Steps.charge 40) = (Reached, SOME 51, false));
   val _ =
-    check "reach_bound: the outer run has the least room: EXCEEDED passes the inner one"
-      (world (400, 380, 50) Simp_Steps.reach_bound = (Exceeded, SOME 401, true));
+    check "reach_bound: only the outer run has room for at most n: EXCEEDED passes the inner one"
+      (world (400, 380, 50) (Simp_Steps.reach_bound 30) = (Exceeded, SOME 401, true));
   val _ =
-    check "reach_bound: both have the least room"
-      (world (400, 370, 30) Simp_Steps.reach_bound = (Exceeded, SOME 401, true));
+    check "reach_bound: both have room for at most n, the outer one less: the inner one ends alone"
+      (world (400, 380, 30) (Simp_Steps.reach_bound 30) = (Reached, SOME 380, false));
   val _ =
     check "reach_bound: EXCEEDED caught inside changes nothing"
-      (world (400, 20, 30) (fn ctxt' => Simp_Steps.reach_bound ctxt'
+      (world (400, 20, 30) (fn ctxt' => Simp_Steps.reach_bound 30 ctxt'
           handle Simp_Steps.EXCEEDED => ()) = (Reached, SOME 20, false));
 
   (*limited does not show the inner counter where the outer run ends, counting does; the room of
-    the outer run is 380, 30, 20, and ~1: it has reached its bound already*)
+    the outer run is 380, 30, 20, and ~1: it has reached its bound already.  The inner run has
+    30 each time*)
   val _ =
     check "reach_bound: what the inner and the outer counter hold"
       (map (fn used =>
@@ -806,11 +807,11 @@ in
             ignore (ending 400 (fn ctxt' =>
               (ignore (try (steps used) ctxt');
                seen :=
-                SOME (#2 (Simp_Steps.counting 30 (ignore o Simp_Steps.reach_bound) ctxt'),
+                SOME (#2 (Simp_Steps.counting 30 (ignore o Simp_Steps.reach_bound 30) ctxt'),
                   Simp_Steps.count ctxt'))) ctxt);
             the (! seen)
           end) [20, 370, 380, 401] =
-        [(31, SOME 20), (31, SOME 401), (0, SOME 401), (0, SOME 401)]);
+        [(31, SOME 20), (31, SOME 370), (31, SOME 380), (31, SOME 401)]);
 
   (*a meter, which a refused step would have changed too, and a counter of the other kind, which
     no step changes*)
@@ -823,7 +824,7 @@ in
             let
               val (ctxt3, read) = Simp_Steps.meter ctxt2;
               val _ = steps 3 ctxt3;
-              val _ = try Simp_Steps.reach_bound ctxt3;
+              val _ = try (Simp_Steps.reach_bound 27) ctxt3;
             in
               seen := SOME (read (), Simp_Steps.room ctxt3, Simp_Visits.room ctxt3)
             end) ctxt1) ctxt;
