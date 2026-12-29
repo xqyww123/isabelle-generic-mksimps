@@ -84,12 +84,8 @@ fun is_reached Reached = true
 
 fun steps n ctxt = if n <= 0 then () else (Simp_Steps.step ctxt; steps (n - 1) ctxt);
 
-(*HOL_basic_ss with these rules, without the loop detection, which would end the rewriting by
-  ping_pong and pong_ping (Loop_Detection_Test)*)
-fun basic_ss ths ctxt =
-  put_simpset HOL_basic_ss ctxt
-  |> Config.put Raw_Simplifier.simp_loop_detection false
-  |> Simplifier.add_simps ths;
+(*HOL_basic_ss with these rules*)
+fun basic_ss ths ctxt = put_simpset HOL_basic_ss ctxt |> Simplifier.add_simps ths;
 
 (*rewriting that does not end: the rules ping_pong and pong_ping*)
 fun spin ctxt =

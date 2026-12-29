@@ -17,9 +17,9 @@ produces are the same as without this package.
 
 The package also carries independent facilities for ML code, bounds on the numbers of simplifier
 steps and of simplifier calls (structures `Simp_Steps` and `Simp_Calls`) and
-`Simplifier.reset_simp_depth`, and the simplifier's loop detection: a cycle of rewrite steps is
-cut, and a term that recurs inside its own result is an error, where the simplifier did not end
-before. And a simpset leaves out rewrite rules that say nothing, such as those of `A ⟹ A` and
+`Simplifier.reset_simp_depth`, and a loop detection for the simplifier, off by default: where its
+rewriting repeats itself, it can leave the cycle and go on, or raise an exception at once. And a
+simpset leaves out rewrite rules that say nothing, such as those of `A ⟹ A` and
 `t = t`. Each is described in its own section below.
 
 This package changes Isabelle2026 only. Its only Isar syntax is the option `simp_loop_detection`.
@@ -298,13 +298,65 @@ on a counter of another kind, and is not refused by one.
 ## Loop detection
 
 ```ML
-Raw_Simplifier.simp_loop_detection : bool Config.T  (*the option simp_loop_detection, default true*)
+Raw_Simplifier.simp_loop_detection : string Config.T  (*the option simp_loop_detection*)
+exception Raw_Simplifier.LOOP
+Raw_Simplifier.catch_loop : (unit -> 'a) -> (unit -> 'a) -> unit -> 'a
 ```
 
+The option says what the simplifier does where its rewriting repeats itself:
+
+- `"none"`, the default, or `""`: nothing; it does not look for loops, as in stock Isabelle.
+- `"skip"`: it leaves a cycle at one of its terms and goes on; a term that recurs inside its own result
+  is an error.
+- `"error"`: it raises the exception `LOOP` at once.
+
+Any other value is an error when the simplifier is called.
+
+To see why a `simp` does not end, write `using [[simp_loop_detection = skip]]` before it: where a loop is
+found, the warning or the error lists its rewrite steps with the names of their rules. `"error"` is for
+ML code that catches `LOOP`; in a proof it stops `simp` with the exception, which names no rule.
+
+### What is a loop
+
 A rewrite step at a term `u` (a rule or simproc applied at the root of `u`) is *in progress* while
-the simplifier simplifies its result. A step at `u` made while a step at `u` is in progress, in the
-same call of the simplifier and under the same simpset (a premise assumed in between makes another
-simpset), starts the computation that contains it: without the detection it never ends.
+the simplifier simplifies its result. Where a step at `u` is made while a step at `u` is in progress, in
+the same call of the simplifier, the computation starts again what it is in the middle of. The
+simplifier takes this for a loop, which never ends by itself, if between the two steps
+
+- the simpset is the same (a premise assumed in between makes another one);
+- it has not gone under a λ that it has not left;
+- no simproc and no congruence procedure has given a rule, from the search for the rule of the earlier
+  step on, in the call itself or in one started inside it, such as the proof of a condition. A procedure
+  may have a state: one that gives its rule once ends the loop the next time. A procedure that was only
+  tried does not count.
+
+The two terms must agree in the names of bound variables too, since a procedure may read them.
+
+So a simplification that ends with `"none"` gives the same result with the other values, and prints
+nothing more. This assumes: within one call of the simplifier, let a function that it was given and
+calls (a simproc, congruence procedure, solver, subgoaler, looper, mksimps function or handler, or the
+term order) be called twice on the same arguments, and let no simproc or congruence procedure give a
+rule from the beginning of the first call to the beginning of the second. Then the second call answers
+as the first did, and no such rule is given inside it either.
+
+- A simproc that fails a number of times and then gives a rule breaks this, and so does an answer that
+  depends on the time. Code that uses such functions keeps the option at `"none"`.
+- Code that simplifies inside a simplification does so on the context that it is given, or on one
+  derived from it. On another context the rules that its simprocs give are not seen, also if
+  `Simp_Steps.inherit` has given it the counters.
+
+One result can still differ: that of a caller that cuts a call off, by a bound or a timeout, and goes on.
+If the call loops, the caller gets no result from it with `"none"`, a result (or the error) with
+`"skip"`, and `LOOP` with `"error"`.
+
+Beta reduction is no step, but a beta reduction at the root of a term continues its position. Not
+taken for a loop, and going on as with `"none"`: terms that keep growing; a loop in which a simproc or
+congruence procedure gives a rule in every round; a term that recurs only under a λ entered since;
+recursion through conditions (each condition is proved by a call of its own; `simp_depth_limit` ends
+it); and a term that recurs only in a call started inside: by a simproc, or by the prover of conditions
+and congruence premises (in HOL, for example, the condition of `if` under `if_weak_cong`).
+
+### With `"skip"`
 
 - If the steps from the earlier one on are all at one position, a cycle from `u` back to `u`, the
   simplifier leaves the least of their terms, in the simpset's term order, as it is and goes on.
@@ -323,14 +375,26 @@ simpset), starts the computation that contains it: without the detection it neve
 - Otherwise `u` recurs inside its own result, which has no normal form: an error that lists the
   steps (`The simplifier cannot simplify "f a", since this rewrite step needs "f a" simplified
   again:`). In a run bounded by `Simp_Steps`, its open counters are filled first, so that
-  `Simp_Steps.limited` gives `NONE` as before; a bound on the calls alone leaves the error.
+  `Simp_Steps.limited` gives `NONE` as with `"none"`; a bound on the calls alone leaves the error.
 
-Beta reduction is no step, but a beta reduction at the root of a term continues its position. Not
-detected, and ending as before: terms that keep growing, recursion through conditions (each
-condition is proved by a call of its own; `simp_depth_limit` ends it), and a term that recurs only
-in a call started inside: by a simproc, or by the prover of conditions and congruence premises (in
-HOL, for example, the condition of `if` under `if_weak_cong`). Code that uses a cycle as a
-simplification that does not end, such as a test of `Simp_Steps`, sets the option to `false`.
+### With `"error"`
+
+Both kinds of loops raise `LOOP`, wherever the simplifier meets them, also in a call started inside. No
+warning is given; under `simp_trace` the text "The simplifier cannot simplify …" is traced. `LOOP` has
+nothing to do with the bounds on steps and calls: `Simp_Steps.limited` passes it on, and counts only the
+steps made. Code between the loop and the caller that catches every exception, such as `try` in a
+simproc, treats it as a failure of its own work, and the simplification goes on.
+
+`catch_loop f g ()` is the result of `f ()`, or that of `g ()` if `f ()` raises `LOOP`. For example, `NONE`
+where the simplification loops:
+
+```ML
+Raw_Simplifier.catch_loop
+  (fn () => SOME (f (Config.put Raw_Simplifier.simp_loop_detection "error" ctxt))) (K NONE) ()
+```
+
+It is the same as `handle Raw_Simplifier.LOOP`, for libraries that cannot name the exception (see
+"Exports for libraries").
 
 ## Rules that a simpset leaves out
 
@@ -350,8 +414,8 @@ of schematic variables and further conditions of the rule. So in HOL the rules o
 `D` only. `(∀x. A x) ⟹ A a` is taken, since `∀x. A x` gives `A ?x ≡ True`, another rule. Not
 recognised is what mksimps does not split: `x ∈ S ∩ T ⟹ x ∈ S` is taken.
 
-**A rule with equal sides**, `t ≡ t` with or without conditions. It would keep later rules and
-simprocs from the terms that it matches. `?x = ?x` still gives `(?x = ?x) ≡ True`.
+**A rule with equal sides**, `t ≡ t` with or without conditions. The simplifier would apply it to
+the same term again and again, without end. `?x = ?x` still gives `(?x = ?x) ≡ True`.
 
 Both hold wherever the simplifier takes rules for a simpset: `[simp]`, `simp add:`, `simp del:` (which
 then removes nothing), `simp flip:`, `add_simps` and its relatives, `Simplifier.mk_rrules`, and a
@@ -396,19 +460,24 @@ solved a goal or to key a cache by it, needs both.
 
 ## Exports for libraries
 
-A library that must also build without this feature gets two values through the
-[dynamic dispatcher](https://github.com/xqyww123/dynamic_dispatcher), under their own names:
+A library that must also build without this feature gets three values through the
+[dynamic dispatcher](https://github.com/xqyww123/dynamic_dispatcher), the option under the name
+`Raw_Simplifier.loop_detection`, the functions under their own:
 
 ```ML
-val get_detection = @{optional_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>};
+val get_detection = @{optional_feature Raw_Simplifier.loop_detection :: \<open>string Config.T\<close>};
+val get_catch_loop =
+  @{optional_feature Raw_Simplifier.catch_loop ::
+    \<open>(unit -> thm option) -> (unit -> thm option) -> unit -> thm option\<close>};
 val get_limited =
   @{optional_feature Simp_Steps.limited ::
     \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>};
 ```
 
-Each is a function of a theory, `NONE` where the feature is absent. `Simp_Steps.limited` is
-polymorphic: a request names the type at which the library uses it, in place of `thm`.
-`optional_feature` comes with the theory `Performant_Isabelle_ML.Performant_Isabelle_ML`.
+Each is a function of a theory, `NONE` where the feature is absent. `catch_loop` and
+`Simp_Steps.limited` are polymorphic: a request names the type at which the library uses them, in
+place of `thm option` and `thm`. The dispatcher passes no exceptions, so `LOOP` itself cannot be
+requested. `optional_feature` comes with the theory `Performant_Isabelle_ML.Performant_Isabelle_ML`.
 
 ## Sources
 

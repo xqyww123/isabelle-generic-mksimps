@@ -1,8 +1,9 @@
-(* Checks of the simplifier's loop detection (option simp_loop_detection): a cycle of rewrite
-   steps at one position leaves its least term, with a warning shown once per call; a term that
-   recurs inside its own result is an error, and NONE in a bounded run; what ends today ends as
-   today.  Rules without a name are made without proof: the rewriting is tested, not the logic.
-   Any failing check fails the build. *)
+(* Checks of the simplifier's loop detection (option simp_loop_detection).  With "skip", a cycle of
+   rewrite steps at one position leaves its least term, with a warning shown once per call, and a
+   term that recurs inside its own result is an error, and NONE in a bounded run.  With "error",
+   both raise LOOP.  What ends without the detection ends the same with it.  Rules without a name
+   are made without proof: the rewriting is tested, not the logic.  Any failing check fails the
+   build. *)
 
 theory Loop_Detection_Test
   imports Generic_Mksimps_Test_Base
@@ -10,6 +11,8 @@ begin
 
 definition lf :: "nat \<Rightarrow> nat" where "lf x = 0"
 definition lg :: "nat \<Rightarrow> nat" where "lg x = 0"
+
+declare [[simp_loop_detection = skip]]
 
 lemma fg: "lf x = lg x" and gf: "lg x = lf x" by (simp_all add: lf_def lg_def)
 
@@ -24,6 +27,7 @@ consts lp :: "nat \<Rightarrow> nat"
   lf3 :: "nat \<Rightarrow> nat"  lg3 :: "nat \<Rightarrow> nat"
   lGp :: "nat \<Rightarrow> prop"  lcp :: "prop"
   ly2 :: "nat \<Rightarrow> nat"  lP :: "nat set \<Rightarrow> nat set"
+  lF :: "(nat \<Rightarrow> nat) \<Rightarrow> nat"  lH :: "(nat \<Rightarrow> nat) \<Rightarrow> nat"
 
 ML \<open>
 (*Every warning and every tracing message goes through one dispatcher: a thread that collects
@@ -98,7 +102,35 @@ fun bounded bound f ctxt =
   | (Exn.Exn Simp_Steps.EXCEEDED, n) => (NONE, n)
   | (Exn.Exn exn, _) => Exn.reraise exn);
 
-val off = Config.put Raw_Simplifier.simp_loop_detection false;
+val detection = Config.put Raw_Simplifier.simp_loop_detection;
+
+
+(* simprocs *)
+
+(*the statement s, made without proof, as a rewrite rule for a simproc*)
+fun meta ctxt s =
+  let val th = mk_thm ctxt s
+  in th RS @{thm eq_reflection} handle THM _ => th RS @{thm Eq_TrueI} end;
+
+(*at the terms of the pattern s: what f gives for the simplifier's context*)
+fun simproc s f =
+  Simplifier.make_simproc \<^context>
+   {name = "proc", kind = Simplifier.Simproc, lhss = [Syntax.read_term \<^context> s],
+    proc = fn _ => fn ctxt => fn _ => f ctxt, identifier = []};
+
+(*a new simproc that gives the equation s as a rule n times, and no more; n < 0: always.  It is
+  tried at the left side of s only, not at its instances: the variables of s are fixed*)
+fun times n s () =
+  let
+    val (lhs, _) = Thm.prop_of (mk_thm \<^context> s) |> HOLogic.dest_Trueprop |> HOLogic.dest_eq;
+    val left = Unsynchronized.ref n;
+  in
+    Simplifier.make_simproc (Proof_Context.augment lhs \<^context>)
+     {name = "times", kind = Simplifier.Simproc, lhss = [lhs],
+      proc = fn _ => fn ctxt => fn _ =>
+        if ! left = 0 then NONE else (left := ! left - 1; SOME (meta ctxt s)),
+      identifier = []}
+  end;
 \<close>
 
 
@@ -134,21 +166,12 @@ val _ =
       Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>(lf a, lg a)\<close>) ctxt))))
       = 6);
 
-(*a rule that rewrites a term to itself, and a simproc that does; a simpset takes no rule c = c*)
+(*a rule that rewrites a term to itself; a simpset takes no rule c = c*)
 val _ =
   check_texts "p ?x = p a, at p a: left, one step"
     ["lp a", "The simplifier leaves \"lp a\" as it is, since this rewrite step leads back to it:\n\
       \  lp a \<equiv> lp a"]
     (op :: (rewritten (Simplifier.rewrite o loop_ss [] ["lp ?x = lp a"]) ctxt "lp a"));
-val same =
-  Simplifier.make_simproc ctxt
-   {name = "same", kind = Simplifier.Simproc, lhss = [\<^term>\<open>lp x\<close>],
-    proc = fn _ => fn _ => fn ct => SOME (Thm.reflexive ct), identifier = []};
-val _ =
-  check_texts "a simproc that gives t \<equiv> t: left"
-    ["lp a", "The simplifier leaves \"lp a\" as it is, since this rewrite step leads back to it:\n\
-      \  lp a \<equiv> lp a  (simproc \"same\")"]
-    (op :: (rewritten (Simplifier.rewrite o Simplifier.add_proc same o loop_ss [] []) ctxt "lp a"));
 
 (*a cycle of three with a tail: each member and the tail become the least member*)
 val three = ["lh0 ?x = lh1 ?x", "lh1 ?x = lh2 ?x", "lh2 ?x = lh3 ?x", "lh3 ?x = lh1 ?x"];
@@ -255,14 +278,6 @@ val _ =
     (#1 (rewritten (Simplifier.rewrite o
       loop_ss [] ["lm1 ?x = lm2 ?x", "lm2 ?x = lk (lm1 ?x)", "lk ?x = ?x"]) ctxt "lm1 a"));
 
-(*under a binder that it does not depend on*)
-val _ =
-  check_text "recurring under a binder: the error"
-    "ERROR: The simplifier cannot simplify \"ly2 a\", since this rewrite step needs \"ly2 a\" \
-    \simplified again:\n  ly2 a \<equiv> lG (\<lambda>z. ly2 a) a"
-    (#1 (rewritten (Simplifier.rewrite o loop_ss [] ["ly2 ?x = lG (\<lambda>z. ly2 ?x) ?x"])
-      ctxt "ly2 a"));
-
 (*as parts {X} with parts (insert X H) = parts {X} \<union> parts H*)
 val _ =
   check_text "a singleton set: the error"
@@ -343,78 +358,348 @@ val _ =
       (length ws = 1 andalso length (split_lines (hd ws)) = 4)
   end;
 
-(*While_Combinator_Example.thy: set_eq_subset with the simproc antisym_le, under B \<subseteq> A; A \<subseteq> B
-  recurs inside its own result*)
+(*set_eq_iff turned round, entered at a statement with another bound name: found when the name
+  recurs*)
 val _ =
-  check_text "set_eq_subset and the simproc antisym_le: the error"
-    "ERROR: The simplifier cannot simplify \"A \<subseteq> B\", since these rewrite steps need \
-    \\"A \<subseteq> B\" simplified again:\n\
-    \  A \<subseteq> B \<equiv> A = B  (simproc \"Orderings.antisym_le\")\n\
-    \  A = B \<equiv> A \<subseteq> B \<and> B \<subseteq> A  (rule \"set_eq_subset\")"
-    (#1 (rewritten (fn ctxt' =>
-      Simplifier.asm_full_rewrite (Simplifier.add_simp @{thm set_eq_subset} ctxt'))
-      ctxt "(B::nat set) \<subseteq> A \<Longrightarrow> A \<subseteq> B"));
+  check_showing "set_eq_iff both ways: detected" (fn () => "")
+    (length (#2 (rewritten (Simplifier.rewrite o
+      loop_ss @{thms set_eq_iff set_eq_iff[symmetric]} [])
+      ctxt "\<forall>n. (n \<in> A) = (n \<in> (B::nat set))")) = 1);
 
 end
 \<close>
 
 
-section \<open>What ends without the detection\<close>
+section \<open>Conditions and procedures around a cycle\<close>
 
 ML \<open>
 local
   val ctxt = \<^context>;
-  fun same name conv s =
-    let
-      val detected = rewritten conv ctxt s;
-      val today = rewritten conv (off ctxt) s;
-    in
-      check_showing name (fn () => #1 detected ^ " / " ^ #1 today) (detected = today);
-      check_showing (name ^ ": no warning") (fn () => cat_lines (#2 detected))
-        (null (#2 detected))
-    end;
-  fun reached name ss s =
-    let
-      fun run ctxt' =
-        collect_all (fn () =>
-          #1 (bounded 150 (fn ctxt'' =>
-            Simplifier.rewrite (loop_ss [] ss ctxt'') (Thm.cterm_of ctxt (read_term ctxt s)))
-            (traced ctxt')));
-      val (res, _, ts) = run ctxt;
-    in
-      check (name ^ ": the bound") (case res of Exn.Res NONE => true | _ => false);
-      check_showing (name ^ ": nothing detected") (fn () => cat_lines (loop_traces ts))
-        (null (loop_traces ts));
-      check (name ^ ": the bound, also without the detection")
-        (case #1 (run (off ctxt)) of Exn.Res NONE => true | _ => false)
+  fun check_left name expected conv s =
+    let val (res, ws) = rewritten conv ctxt s in
+      check_text name expected res;
+      check_showing (name ^ ": one warning") (fn () => cat_lines ws) (length ws = 1)
     end;
 in
 
-val _ = reached "a growing term" ["lw ?x = lw (Suc ?x)"] "lw a";
-val _ = reached "a term that grows under a binder" ["ly ?y = lG (\<lambda>z. ly (Suc z)) ?y"] "ly a";
+(*the simprocs of Main are tried inside the cycle, and give no rule there*)
 val _ =
-  same "recursion through conditions: the depth limit"
+  check_left "the pair under the simpset of Main" "lok (lf a)"
+    (Simplifier.rewrite o Simplifier.add_simps @{thms fg gf}) "lok (lf a)";
+val _ =
+  check_left "a cycle by a conditional rule" "lok a"
+    (Simplifier.rewrite o loop_ss [] ["E \<Longrightarrow> (a::nat) = b", "E", "(b::nat) = a"]) "lok a";
+val _ =
+  check_left "a cycle entered by a step of a simproc" "lok (lf a)"
+    (Simplifier.rewrite o Simplifier.add_proc (times ~1 "(u::nat) = lf a" ()) o
+      loop_ss @{thms fg gf} []) "lok u";
+(*the condition lok x of the rule tried first fails in each round, but the simproc works only in
+  the first one: the cycle is found one round later*)
+val _ =
+  check_left "a simproc used up in the first round" "lok a"
+    (Simplifier.rewrite o Simplifier.add_proc (times 1 "(x::nat) = y" ()) o
+      loop_ss [] ["lok x \<Longrightarrow> (a::nat) = d", "E \<Longrightarrow> (a::nat) = b", "E", "(b::nat) = a"]) "lok a";
+
+end
+\<close>
+
+
+section \<open>The values of the option\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  fun pair value = rewritten (Simplifier.rewrite o loop_ss @{thms fg gf} []) (detection value ctxt) "lf a";
+  fun reached value =
+    is_none (#1 (bounded 150 (fn ctxt' =>
+      Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>lf a\<close>) (detection value ctxt)));
+in
+
+val _ =
+  check_text "the default" "none"
+    (Config.get (Proof_Context.init_global \<^theory>\<open>Main\<close>) Raw_Simplifier.simp_loop_detection);
+val _ = check "none: the pair runs to the bound" (reached "none");
+val _ = check "the empty value: the pair runs to the bound" (reached "");
+val _ =
+  check_text "a bad value"
+    "ERROR: Bad value \"skp\" of simp_loop_detection: expected \"none\", \"skip\" or \"error\""
+    (#1 (pair "skp"));
+
+end
+\<close>
+
+
+section \<open>The exception LOOP\<close>
+
+ML \<open>
+local
+  val ctxt = detection "error" \<^context>;
+  val pair = loop_ss @{thms fg gf} [];
+  fun rewrite_pair ctxt' = Simplifier.rewrite (pair ctxt') \<^cterm>\<open>lf a\<close>;
+
+  (*what f gives, NONE if it raises LOOP*)
+  fun unless_loop f = Raw_Simplifier.catch_loop (SOME o f) (K NONE) ();
+
+  fun check_raises name text conv s =
+    let
+      val (res, ws, ts) =
+        collect_all (fn () =>
+          unless_loop (fn () =>
+            conv (traced ctxt |> Config.put Raw_Simplifier.simp_trace_depth_limit 5)
+              (Thm.cterm_of ctxt (read_term ctxt s))));
+    in
+      check (name ^ ": LOOP") (case res of Exn.Res NONE => true | _ => false);
+      check_showing (name ^ ": the text traced once, no warning")
+        (fn () => cat_lines (loop_traces ts @ ws))
+        (case loop_traces ts of [t] => String.isSubstring text t andalso null ws | _ => false)
+    end;
+in
+
+val _ =
+  check_raises "a cycle"
+    "The simplifier cannot simplify \"lf a\", since these rewrite steps need \"lf a\" simplified \
+    \again:\n  lf a \<equiv> lg a  (rule \"fg\")\n  lg a \<equiv> lf a  (rule \"gf\")"
+    (Simplifier.rewrite o pair) "lf a";
+val _ =
+  check_raises "a term that recurs inside its own result"
+    "The simplifier cannot simplify \"lr a\", since this rewrite step needs \"lr a\" simplified \
+    \again:\n  lr a \<equiv> lq (lr a)"
+    (Simplifier.rewrite o loop_ss [] ["lr ?x = lq (lr ?x)"]) "lr a";
+val _ =
+  check_raises "a cycle in the proof of a condition"
+    "The simplifier cannot simplify \"lg a\""
+    (Simplifier.rewrite o loop_ss @{thms fg gf} ["lok (lf ?x) = True", "lok (lg ?x) \<Longrightarrow> lr2 ?x = 0"])
+    "lr2 a";
+
+(*bounds have nothing to do with it: the exception passes, and only the steps made are counted*)
+val _ =
+  check_showing "in a bounded run: LOOP, three steps" (fn () => "")
+    (case Simp_Steps.counting 150 rewrite_pair ctxt of
+      (Exn.Exn Raw_Simplifier.LOOP, 3) => true
+    | _ => false);
+val _ =
+  check "through limited: LOOP"
+    (is_none (unless_loop (fn () => Simp_Steps.limited 150 rewrite_pair ctxt)));
+val _ =
+  check "through a bounded run of a simproc: LOOP"
+    (is_none (unless_loop (fn () =>
+      Simplifier.rewrite
+        (loop_ss [] [] ctxt |> Simplifier.add_proc (simproc "w :: nat" (fn ctxt' =>
+          Simp_Steps.limited 50 rewrite_pair ctxt'))) \<^cterm>\<open>lok w\<close>)));
+(*code that catches every exception treats it as a failure of its own work*)
+val _ =
+  check_text "a simproc that catches it: the simplification goes on" "lok w"
+    (#1 (rewritten (Simplifier.rewrite o
+      Simplifier.add_proc (simproc "w :: nat" (try rewrite_pair)) o loop_ss [] []) ctxt "lok w"));
+
+val _ = check "catch_loop: the result" (unless_loop (K 1) = SOME 1);
+val _ =
+  check "catch_loop: another exception passes"
+    (case Exn.capture unless_loop (fn () => error "other") of
+      Exn.Exn (ERROR "other") => true
+    | _ => false);
+
+end
+\<close>
+
+
+section \<open>What ends without the detection, and what it does not detect\<close>
+
+text \<open>These end the same with every value of the option, and nothing is printed.  In most of them the
+  steps come back to a term in progress, and a simproc or congproc that has given a rule since
+  gives none the next time.\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+
+  fun check_same name expected conv s =
+    let
+      fun ending ctxt' ct =
+        (case Simp_Steps.limited 1000 (fn ctxt'' => conv ctxt'' ct) ctxt' of
+          SOME th => th
+        | NONE => error "no end after 1000 steps");
+    in
+      ["none", "skip", "error"] |> List.app (fn value =>
+        check_texts (name ^ ", " ^ value) [expected]
+          (op :: (rewritten ending (detection value ctxt) s)))
+    end;
+
+  (*in both orders of the rules rs*)
+  fun check_same_orders name expected conv rs s =
+   (check_same name expected (conv rs) s;
+    check_same (name ^ ", other order") expected (conv (rev rs)) s);
+
+  (*these rules, made without proof, and these procedures, made anew at each call*)
+  fun with_procs rules procs ctxt' =
+    loop_ss [] rules ctxt' |> fold (fn mk => Simplifier.add_proc (mk ())) procs;
+in
+
+val _ =
+  check_same "recursion through conditions: the depth limit" "a < b"
     (Simplifier.rewrite o loop_ss [] ["Suc ?n < ?m \<Longrightarrow> (?n < ?m) = True"]) "a < b";
 val _ =
-  same "the same step twice, not one inside the other"
+  check_same "the same step twice, not one inside the other" "(lg3 a, lg3 a)"
     (Simplifier.rewrite o loop_ss [] ["lf3 ?x = lg3 ?x"]) "(lf3 a, lf3 a)";
 (*the term in progress is in a branch of if, which the weak congruence rule does not enter*)
 val _ =
+  check_same "a recursion under a weak congruence rule: unfolded once" "if lok a then 0 else lf3 a"
+    (Simplifier.rewrite o Simplifier.add_cong @{thm if_weak_cong} o
+      loop_ss [] ["lf3 ?x = (if lok ?x then 0 else lf3 ?x)"]) "lf3 a";
+
+(*simprocs that give their rule once*)
+val _ =
+  check_same "a = f a and a = g a, once each" "lok (lg (lf a))"
+    (Simplifier.rewrite o with_procs [] [times 1 "a = lf a", times 1 "a = lg a"]) "lok a";
+val _ =
+  check_same "a = c, b = a and a = b, once each" "lok c"
+    (Simplifier.rewrite o
+      with_procs [] [times 1 "(a::nat) = c", times 1 "(b::nat) = a", times 1 "(a::nat) = b"])
+    "lok a";
+val _ =
+  check_same "a = b, and b = a once" "lok b"
+    (Simplifier.rewrite o with_procs ["(a::nat) = b"] [times 1 "(b::nat) = a"]) "lok a";
+val _ =
+  check_same "with the premise that turns the rule round" "\<forall>x. lf x = lg x \<Longrightarrow> lok (lg a)"
+    (Simplifier.asm_full_rewrite o with_procs [] [times 1 "lg a = lf a"])
+    "(\<forall>x. lf x = lg x) \<Longrightarrow> lok (lf a)";
+
+(*a simproc that proves a condition a number of times: when a comes back, the other rule applies*)
+val _ =
+  check_same_orders "a condition proved once" "lok c"
+    (fn rs => Simplifier.rewrite o with_procs ("(b::nat) = a" :: "E" :: rs) [times 1 "D = True"])
+    ["D \<Longrightarrow> (a::nat) = b", "E \<Longrightarrow> (a::nat) = c"] "lok a";
+val _ =
+  check_same_orders "the last condition proved three times" "lok c"
+    (fn rs => Simplifier.rewrite o with_procs ("(b::nat) = a" :: "E" :: rs) [times 3 "D = True"])
+    ["E \<Longrightarrow> D \<Longrightarrow> (a::nat) = b", "E \<Longrightarrow> (a::nat) = c"] "lok a";
+
+(*the condition of a rule that is tried first fails, since a simproc rewrites it once*)
+val _ =
+  check_same "a rule tried in vain before the step" "lok d"
+    (Simplifier.rewrite o
+      with_procs ["(b::nat) = a", "E", "lok x", "lok x \<Longrightarrow> (a::nat) = d", "E \<Longrightarrow> (a::nat) = b"]
+        [times 1 "(x::nat) = y"]) "lok a";
+val _ =
+  check_same "the step of a simproc, after a rule tried in vain" "lok c"
+    (Simplifier.rewrite o
+      with_procs ["lok y \<Longrightarrow> (u::nat) = c", "lok y", "(v::nat) = u"]
+        [times 1 "(y::nat) = z", times ~1 "(u::nat) = v"]) "lok u";
+
+(*a simproc whose first rule has a condition that cannot be proved*)
+val _ =
   let
-    val conv =
-      Simplifier.rewrite o Simplifier.add_cong @{thm if_weak_cong} o
-        loop_ss [] ["lf3 ?x = (if lok ?x then 0 else lf3 ?x)"];
+    fun mk () =
+      let val rules = Unsynchronized.ref ["D \<Longrightarrow> w = (c::nat)", "w = (c::nat)"] in
+        simproc "w :: nat" (fn _ =>
+          (case ! rules of [] => NONE | s :: ss => (rules := ss; SOME (meta ctxt s))))
+      end;
   in
-    same "a recursion under a weak congruence rule" conv "lf3 a";
-    check_text "a recursion under a weak congruence rule: unfolded once"
-      "if lok a then 0 else lf3 a" (#1 (rewritten conv ctxt "lf3 a"))
+    check_same "a simproc whose first rule is not used" "lok (lu c)"
+      (Simplifier.rewrite o with_procs ["(u::nat) = lu w", "lu w = u"] [mk]) "lok u"
   end;
 
-(*without the detection a cycle runs to the bound*)
+(*a simproc that gives a rule in a call started by another simproc, which then gives none*)
 val _ =
-  check "without the detection: the pair runs to the bound"
-    (is_none (#1 (bounded 150 (fn ctxt' =>
-      Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>lf a\<close>) (off ctxt))));
+  let
+    fun mk () =
+      let
+        val inner = times 1 "lt a = lt b" ();
+        fun proc ctxt' =
+          let
+            val th = Simplifier.rewrite
+              (put_simpset HOL_basic_ss ctxt' |> Simplifier.add_proc inner) \<^cterm>\<open>lt a\<close>;
+          in if Thm.is_reflexive th then SOME (meta ctxt "w = (c::nat)") else NONE end;
+      in simproc "w :: nat" proc end;
+  in
+    check_same "a rule given in a call started by a simproc" "lok (lu c)"
+      (Simplifier.rewrite o with_procs ["(u::nat) = lu w", "lu w = u"] [mk]) "lok u"
+  end;
+
+(*a congproc that keeps the simplifier from the argument of lt once*)
+val _ =
+  let
+    fun mk () =
+      let val left = Unsynchronized.ref true in
+        Simplifier.make_simproc ctxt
+         {name = "once", kind = Simplifier.Congproc true, lhss = [\<^term>\<open>lt x\<close>],
+          proc = fn _ => fn _ => fn ct =>
+            if ! left then (left := false; SOME (Thm.reflexive ct)) else NONE,
+          identifier = []}
+      end;
+  in
+    check_same "a congproc that gives its rule once" "lok (lu (lt (lg3 a)))"
+      (Simplifier.rewrite o
+        with_procs ["(u::nat) = lu (lt (lf3 a))", "lu (lt (lf3 a)) = u", "lf3 ?x = lg3 ?x"] [mk])
+      "lok u"
+  end;
+
+(*a simproc without a state that reads the name of a bound variable*)
+val _ =
+  let
+    fun mk () =
+      Simplifier.make_simproc ctxt
+       {name = "reads", kind = Simplifier.Simproc, lhss = [\<^term>\<open>lH k\<close>],
+        proc = fn _ => fn _ => fn ct =>
+          (case Thm.term_of ct of
+            _ $ Abs ("y", _, _) => SOME (meta ctxt "lH (\<lambda>y. y) = 0")
+          | _ => NONE),
+        identifier = []};
+  in
+    check_same "a simproc that reads the name of a bound variable" "lok (lk 0)"
+      (Simplifier.rewrite o
+        with_procs ["lF ?h = lk (lH ?h)", "lk (lH (\<lambda>x. x)) = lF (\<lambda>y. y)"] [mk]) "lok (lF (\<lambda>x. x))"
+  end;
+
+(*a subgoaler that splits the condition and works on the parts with auto_tac, in parallel tasks*)
+val _ =
+  check_same "a rule given in a task of auto" "lok c"
+    (Simplifier.rewrite o Simplifier.set_subgoaler (fn ctxt' =>
+        SELECT_GOAL (HEADGOAL (TRY o resolve_tac ctxt' @{thms conjI}) THEN auto_tac ctxt')) o
+      with_procs ["lok x \<and> lok y \<Longrightarrow> (a::nat) = b", "E \<Longrightarrow> (a::nat) = c", "(b::nat) = a", "E", "lok y"]
+        [times 1 "lok x = True"]) "lok a";
+
+end
+\<close>
+
+text \<open>These do not end, and are not detected: the run reaches its bound with every value of the
+  option.\<close>
+
+ML \<open>
+local
+  val ctxt = \<^context>;
+  fun check_reached name conv s =
+    ["none", "skip", "error"] |> List.app (fn value =>
+      let
+        val (res, ws, ts) =
+          collect_all (fn () =>
+            #1 (bounded 150 (fn ctxt' => conv ctxt' (Thm.cterm_of ctxt (read_term ctxt s)))
+              (traced (detection value ctxt))));
+      in
+        check (name ^ ", " ^ value ^ ": the bound") (case res of Exn.Res NONE => true | _ => false);
+        check_showing (name ^ ", " ^ value ^ ": nothing detected")
+          (fn () => cat_lines (loop_traces ts @ ws)) (null (loop_traces ts) andalso null ws)
+      end);
+in
+
+val _ =
+  check_reached "a growing term" (Simplifier.rewrite o loop_ss [] ["lw ?x = lw (Suc ?x)"]) "lw a";
+val _ =
+  check_reached "a term that grows under a binder"
+    (Simplifier.rewrite o loop_ss [] ["ly ?y = lG (\<lambda>z. ly (Suc z)) ?y"]) "ly a";
+val _ =
+  check_reached "a term that recurs under a binder"
+    (Simplifier.rewrite o loop_ss [] ["ly2 ?x = lG (\<lambda>z. ly2 ?x) ?x"]) "ly2 a";
+
+(*a simproc gives a rule in every round*)
+val _ =
+  check_reached "a simproc that gives t \<equiv> t"
+    (Simplifier.rewrite o Simplifier.add_proc (times ~1 "lp a = lp a" ()) o loop_ss [] []) "lp a";
+(*While_Combinator_Example.thy: set_eq_subset with the simproc antisym_le, under B \<subseteq> A*)
+val _ =
+  check_reached "set_eq_subset and the simproc antisym_le"
+    (fn ctxt' => Simplifier.asm_full_rewrite (Simplifier.add_simp @{thm set_eq_subset} ctxt'))
+    "(B::nat set) \<subseteq> A \<Longrightarrow> A \<subseteq> B";
 
 end
 \<close>
@@ -423,29 +708,39 @@ end
 section \<open>The exports for libraries\<close>
 
 ML \<open>
-val get_detection = @{dynamic_feature Raw_Simplifier.simp_loop_detection :: \<open>bool Config.T\<close>};
+val get_detection = @{dynamic_feature Raw_Simplifier.loop_detection :: \<open>string Config.T\<close>};
+val get_catch_loop =
+  @{dynamic_feature Raw_Simplifier.catch_loop ::
+    \<open>(unit -> thm option) -> (unit -> thm option) -> unit -> thm option\<close>};
 val get_limited =
   @{dynamic_feature Simp_Steps.limited ::
     \<open>int -> (Proof.context -> thm) -> Proof.context -> thm option\<close>};
 \<close>
 
-text \<open>As a library uses them: the pair runs to the bound with the detection off, and is cut with it
-  on.\<close>
+text \<open>As a library uses them: without the detection the pair runs to the bound, with \<open>skip\<close> it is
+  cut, and with \<open>error\<close> it ends at once.\<close>
 
 ML \<open>
 val _ =
-  (case (get_detection \<^theory>, get_limited \<^theory>) of
-    (SOME detection, SOME limited) =>
+  (case (get_detection \<^theory>, get_catch_loop \<^theory>, get_limited \<^theory>) of
+    (SOME detection, SOME catch_loop, SOME limited) =>
       let
-        fun pair on =
-          limited 150 (fn ctxt' =>
-              Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt') \<^cterm>\<open>lf a\<close>)
-            (\<^context> |> Config.put detection on |> Context_Position.set_visible false);
+        fun pair value =
+          let
+            val ctxt = \<^context> |> Config.put detection value |> Context_Position.set_visible false;
+            val (ctxt', count) = Simp_Steps.meter ctxt;
+            val res =
+              catch_loop (fn () =>
+                limited 150 (fn ctxt'' =>
+                  Simplifier.rewrite (loop_ss @{thms fg gf} [] ctxt'') \<^cterm>\<open>lf a\<close>) ctxt')
+                (K NONE) ();
+          in (is_some res, count ()) end;
       in
-        check "exports: the option off" (is_none (pair false));
-        check "exports: the option on" (is_some (pair true))
+        check "exports: none" (pair "none" = (false, 151));
+        check "exports: skip" (pair "skip" = (true, 3));
+        check "exports: error" (pair "error" = (false, 3))
       end
-  | _ => check "exports: both are there" false);
+  | _ => check "exports: all are there" false);
 \<close>
 
 end
