@@ -78,6 +78,18 @@ not count). `assumed_prems ctxt` gives those premises, the ones that assume thei
 theorems in the order of `Simplifier.prems_of ctxt`. A nested simplification with another simpset
 has its own premises; add the outer ones with `Simplifier.add_prems` to keep them usable there.
 
+A mksimps function installed by `set_mksimps` gets the parts of a theorem one by one where HOL's
+handlers split it: from `A ∧ B` first `A`, then `B`. A function that makes a rule from two
+conjuncts together no longer finds them. It gets the whole conjunction again in a context without
+that handler:
+
+```ML
+ctxt |> Simplifier.set_mksimps my_mksimps |> Simplifier.del_mksimps_handler \<^const_name>‹HOL.conj›
+```
+
+There, handlers for the parts of a conjunction are not called. In the AFP, `AutoCorres2` has such a
+function (`UMM_Proofs.set_array_bound_mksimps`), and its theory `open_struct` fails for this reason.
+
 ## Bounds on the steps and on the work of the simplifier
 
 ```ML
