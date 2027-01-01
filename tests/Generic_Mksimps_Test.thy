@@ -714,8 +714,8 @@ end
 section \<open>Rules that a simpset leaves out\<close>
 
 text \<open>A rule that one of its own conditions gives already, such as \<open>P ?x \<Longrightarrow> P ?x \<equiv> True\<close>: to prove the
-  condition the simplifier would meet the rule again, down to \<open>simp_depth_limit\<close>.  And a rule with
-  equal sides.  The dispatch gives both as before.\<close>
+  condition the simplifier would meet the rule again, without \<open>simp_conditions_once\<close> down to
+  \<open>simp_depth_limit\<close>.  And a rule with equal sides.  The dispatch gives both as before.\<close>
 
 ML \<open>
 local

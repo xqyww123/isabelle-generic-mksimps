@@ -5,8 +5,9 @@ session Generic_Mksimps_Test = HOL +
   description "
     Checks of mksimps handlers: dispatch, premise visibility, HOL's connective handlers, names,
     clearing and merging.  Checks of the bounds on the steps and on the work of the simplifier
-    (Simp_Steps, Simp_Visits).  Checks of the simplifier's loop detection.  Any failing check
-    fails the build.
+    (Simp_Steps, Simp_Visits).  Checks of the simplifier's loop detection.  Checks that the
+    simplifier proves a condition once in a call (simp_conditions_once).  Any failing check fails
+    the build.
   "
   options [timeout = 600]
   theories
@@ -15,3 +16,4 @@ session Generic_Mksimps_Test = HOL +
     Generic_Mksimps_Merge_Swapped
     Simp_Steps_Test
     Loop_Detection_Test
+    Conditions_Once_Test

@@ -18,11 +18,17 @@ produces are the same as without this package.
 The package also carries independent facilities for ML code, bounds on the steps and on the work of
 the simplifier (structures `Simp_Steps` and `Simp_Visits`) and
 `Simplifier.reset_simp_depth`, and a loop detection for the simplifier, off by default: where its
-rewriting repeats itself, it can leave the cycle and go on, or raise an exception at once. And a
-simpset leaves out rewrite rules that say nothing, such as those of `A ⟹ A` and
-`t = t`. Each is described in its own section below.
+rewriting repeats itself, it can leave the cycle and go on, or raise an exception at once.
 
-This package changes Isabelle2026 only. Its only Isar syntax is the option `simp_loop_detection`.
+Two things change what `simp` does without being asked for (a third, for simpsets with a mksimps
+function of their own, is at the end of "Pitfalls"). Within one call it proves a condition of a
+conditional rule only once, also where stock Isabelle tries it again and again without end; the
+option `simp_conditions_once` is on by default and can be turned off. And a simpset leaves out
+rewrite rules that say nothing, such as those of `A ⟹ A` and `t = t`. Each is described in its own
+section below.
+
+This package changes Isabelle2026 only. The options `simp_loop_detection` and `simp_conditions_once`
+are its only Isar syntax.
 
 ## The interface
 
@@ -217,13 +223,17 @@ itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
   not. `count` does not tell whether a step was refused.
 - **A cache shared between calls.** Filling it takes steps and a hit takes none, so near the bound
   the result would depend on what the cache holds. To avoid that, run each filling in a `limited`,
-  store its result together with the `count` read at the end, and on a hit `charge` the stored
-  count inside a `limited` with the same bound, on the same context. Compute the key and look it
-  up outside both. Then a hit leaves on every counter what a miss leaves, and ends as the miss
-  ends.
+  store its result together with the `count` read at the end, and on a hit `charge` the stored count
+  inside a `limited` with the same bound, on the same context. Compute the key and look it up
+  outside both. Then a hit leaves on every counter what a miss leaves, and ends as the miss ends.
   This does not hold for a filling that depends on the room of the counters around it, as one does
   that asks `room`, for example to call `reach_bound`: the stored count does not show it. Run such a
-  filling in `limited_alone`, store its result, and then `charge` its count as on a hit.
+  filling in `limited_alone`, store its result, and then `charge` its count as on a hit. A filling
+  that simplifies can also be started inside a simplification. On the context given there it shares
+  the conditions proved so far and those being proved (`simp_conditions_once`): it may count less
+  than elsewhere, and leave open what it proves elsewhere. So start it on
+  `Simplifier.reset_simp_depth` of that context: there its result and its count are the same
+  everywhere.
 
   ```ML
   (case lookup key of
@@ -248,23 +258,27 @@ structure Simp_Visits : BOUNDED_COUNT  (*the same functions as Simp_Steps*)
 ```
 
 Work that changes nothing takes no step, and it can be very long. With two conditional rules for
-each level of conditions, the number of attempts doubles with each level. Within one rule, each
-further solution of a condition tries the later conditions again. A looper that gives back its
-subgoal never ends. A bound on `Simp_Visits` ends such work, and also rewriting that never ends: one
-bound alone ends every simplification, but for a single ML function that does not return (see "What is
-not bounded"). An event is a visit or a node:
+each level of conditions, the number of attempts doubles with each level, unless the conditions come
+up again (see "Conditions that are proved once"). Within one rule, each further solution of a
+condition leads to the later conditions again: those with schematic variables are tried again, the
+others are answered, which still counts events. A looper that gives back its subgoal never ends. A
+bound on `Simp_Visits` ends such work, and also rewriting that never ends: one bound alone ends
+every simplification, but for a single ML function that does not return (see "What is not bounded").
+An event is a visit or a node:
 
 - **A visit.** The simplifier goes through a term from the outside in, and rewrites it from the inside
   out. Each time it enters a term at a position is a visit. A position is visited once, and again
   after each step of a rewrite rule and each beta step there; after a change of a premise of the goal,
   the premises before it are visited again too. Parts of a result that the simplifier knows to be in
   normal form, and parts that a congruence rule leaves alone, are not visited.
-- **A node** (`size_of_term`: a constant, a variable or an abstraction) of the term with which a call of
-  the simplifier begins, and a node by which a step or a beta step makes the term larger. `simp` on a
-  subgoal is a call, and so is each attempt at a condition of a conditional rule or at a premise of a
-  congruence rule (but not under `unfold` and `rewrite_rule`, whose prover starts no simplification),
-  each subgoal that a looper makes, and a simplification that a simproc, a solver or a mksimps handler
-  starts. Nodes count whether they are visited or not, since parts that are not visited cost time too.
+- **A node** (`size_of_term`: a constant, a variable or an abstraction) of the term with which a
+  call of the simplifier begins, and a node by which a step or a beta step makes the term larger.
+  `simp` on a subgoal is a call, and so is each attempt at a condition of a conditional rule or at a
+  premise of a congruence rule (but not under `unfold` and `rewrite_rule`, whose prover starts no
+  simplification), each subgoal that a looper makes, and a simplification that a simproc, a solver
+  or a mksimps handler starts. Nodes count whether they are visited or not, since parts that are not
+  visited cost time too. A condition that `simp_conditions_once` answers counts its nodes too, but
+  no visit.
 
 For example, with a simpset without congruence rules:
 
@@ -294,10 +308,10 @@ A simplification makes no more steps than visits, so here the bound on the visit
 it.
 
 To choose a bound: `asm_full_simp_tac` with the simpset of `Main`, on a sample of 1017 statements of
-theorems of `Main` as goals (each cut off after 0.5 s), counted 54 events in the median and at most 3498
-in 99% of them. An event took 4.0 µs in the median, and between 1.8 and 11.8 µs in 98% of the goals.
-Arithmetic on numerals counts much: with the simpset of `HOL-Computational_Algebra.Primes`,
-`prime (7::nat)` counted 1488 events and `prime (13::nat)` 4438.
+theorems of `Main` as goals (each cut off after 0.5 s), counted 54 events in the median and at most
+2672 in 99% of them (3498 with `simp_conditions_once` off). An event took 4.0 µs in the median, and
+between 1.8 and 11.8 µs in 98% of the goals. Arithmetic on numerals counts much: with the simpset of
+`HOL-Computational_Algebra.Primes`, `prime (7::nat)` counted 1488 events and `prime (13::nat)` 4438.
 A term with more nodes than the bound is refused at once.
 
 ### What is not bounded
@@ -322,10 +336,11 @@ function that does not return. The following can still take long, some of it wit
 - Work on large types: their size is not counted.
 - Rewriting outside the simplifier (`Pattern.rewrite_term`, loops of `Conv` combinators).
 
-A bound on the steps alone also leaves open beta steps, which always end but can be very many, and all
-work that changes nothing: conditional rules whose conditions fail, again and again down to
-`simp_depth_limit`; backtracking through the conditions of one rule; and a looper that keeps making
-subgoals on which nothing is changed. Under it terms may grow, so it is not a bound on time or memory.
+A bound on the steps alone also leaves open beta steps, which always end but can be very many, and
+all work that changes nothing: conditional rules whose conditions lead to ever new conditions, or to
+conditions with schematic variables, down to `simp_depth_limit`; backtracking through the conditions
+of one rule; and a looper that keeps making subgoals on which nothing is changed. Under it terms may
+grow, so it is not a bound on time or memory.
 
 ### Counters for another kind of event
 
@@ -405,11 +420,13 @@ If the call loops, the caller gets no result from it with `"none"`, a result (or
 `"skip"`, and `LOOP` with `"error"`.
 
 Beta reduction is no step, but a beta reduction at the root of a term continues its position. Not
-taken for a loop, and going on as with `"none"`: terms that keep growing; a loop in which a simproc or
-congruence procedure gives a rule in every round; a term that recurs only under a λ entered since;
-recursion through conditions (each condition is proved by a call of its own; `simp_depth_limit` ends
-it); and a term that recurs only in a call started inside: by a simproc, or by the prover of conditions
-and congruence premises (in HOL, for example, the condition of `if` under `if_weak_cong`).
+taken for a loop, and going on as with `"none"`: terms that keep growing; a loop in which a simproc
+or congruence procedure gives a rule in every round; a term that recurs only under a λ entered
+since; recursion through conditions (each condition is proved by a call of its own;
+`simp_conditions_once` ends it where a condition without schematic variables comes up again,
+`simp_depth_limit` otherwise); and a term that recurs only in a call started inside: by a simproc,
+or by the prover of conditions and congruence premises (in HOL, for example, the condition of `if`
+under `if_weak_cong`).
 
 ### With `"skip"`
 
@@ -452,16 +469,220 @@ Raw_Simplifier.catch_loop
 It is the same as `handle Raw_Simplifier.LOOP`, for libraries that cannot name the exception (see
 "Exports for libraries").
 
+## Conditions that are proved once
+
+```ML
+Simplifier.simp_conditions_once : bool Config.T  (*the option simp_conditions_once, on by default*)
+```
+
+A conditional rewrite rule is applied after its conditions are proved, each by a call of the
+simplifier of its own. Stock Isabelle keeps nothing of these calls. A condition that comes up again
+is proved again, one that failed is tried again, and one that comes up inside its own proof is tried
+again there, down to `simp_depth_limit`. Where that happens twice on each level, as with the rule
+`x ∈ {y ∈ A. P y} ⟹ x ∈ A`, it makes 2^40 attempts, and `simp` does not end.
+
+With `simp_conditions_once`, within one call of the simplifier (one `simp` on one subgoal; each
+subgoal that a looper makes, as by a case split, begins a new call):
+
+- **A condition that comes up inside its own proof** fails there at once, and the simplifier goes on
+  with the next rule.
+- **A condition that has failed** fails at once when it comes up again. It is tried again where
+  `simp_depth_limit` had a part in the failure and it now comes up at a smaller depth, or where the
+  failure rests on another condition that was being proved then and no longer is.
+- **A condition that was proved** is not proved again; its theorem is used.
+
+This holds for conditions without schematic variables. A condition that is being proved, or has
+failed, fails again only under the same premises or fewer; the variables that the simplifier has
+made for binders may then have other names. A theorem is used wherever the premises that it needs
+are assumed, but only for exactly its own proposition. Where the simpset or an option has changed in
+between, nothing is shared. Nothing is kept after the call.
+
+To turn it off for one step, write `using [[simp_conditions_once = false]]` before it. `simp_trace`
+shows each condition that is not proved again, with one of three texts. Most of these conditions
+come up inside the proof of another one: they are shown only with a higher `simp_trace_depth_limit`
+(its default is 1), and those inside a simproc only with `simp_debug` as well:
+
+```
+The condition is being proved - not tried again:
+The condition has failed before - not tried again:
+The condition was proved before:
+```
+
+### What it is good for
+
+Small examples, with the simpset of `Main` and the rules of the second column. "Conditions" are
+those that the simplifier tries to prove. Times are elapsed, with one thread: the median of five
+runs, and of that the median of three processes. "No end" is no end in 10 s. Not shown are the
+premises: `aᵢ ∈ C` and `z ∈ C` in the rows with `J`, and `z ∈ J` where the goal is true;
+`z ∈ {y ∈ A. P₁₆ y}` in the fourth row; `⋀x. x ∈ A ⟹ f x = u ⟹ x = v` for `inj_on f A`, which is
+then proved.
+
+| goal | rules | off | on |
+|---|---|---|---|
+| `z ∈ A`, false, `simp_depth_limit` 10 | `x ∈ {y ∈ A. P y} ⟹ x ∈ A` | 1,023 conditions, 194 ms | 2 conditions, 0.6 ms |
+| the same with the default limit 40 | the same | no end | 2, 0.9 ms |
+| the same with 16 such rules, for `P₁` to `P₁₆` | | no end | 32, 13 ms |
+| the same, true by the last of them | | no end | 32, 12 ms |
+| `a₁ · (a₂ · … (a₁₂ · z)) ∈ J`, false | the laws of an ideal `J` in `C`: `x ∈ J ⟹ x ∈ C`; `C` is closed under `·`; `a ∈ C ⟹ b ∈ J ⟹ a · b ∈ J` and `b · a ∈ J` | no end | 61, 9.3 ms |
+| the same with 8 factors | the same | 5,784, 479 ms | 41, 5.6 ms |
+| the same with 12 factors, true | the same | 139, 20 ms | 48, 9.9 ms |
+| `inj_on f A` | `inj_on f A ⟹ x ∈ A ⟹ (f x = u) = (x = v)` and a definition of `inj_on f A` | no end | 7, 2.3 ms |
+| `a` | `(hᵢ ⟹ a) ⟹ a` for i = 1 to 7 | no end | 35, 5.9 ms |
+| 32 premises about a product of 8 elements of `C` | the laws of a monoid with carrier `C` | 4,389, 274 ms | 23, 30 ms |
+
+In real theories:
+
+- A library about groups, rings and modules, under development, comes with 427 goals that test it.
+  On 20 of them `simp` or `auto` did not end in 10 s. With the option 14 of these end, all but one
+  in at most 0.06 s: the six that hold are proved, the eight that do not hold fail. One of them, in
+  a group: `x * y⁻¹ ∈ carrier` for `x`, `y` in the carrier, where `{y ∈ carrier. P y}` is known to
+  be a subgroup. The other six are loops of rewriting; with `simp_loop_detection` as well, five are
+  proved and one stops with an error that names the rule (two need both options). The other 407
+  goals have the same outcome, in 9.9 s in place of 15.7 s.
+- The 2,677 commands of that library give the same results, in 35.5 s in place of 39.2 s. With one
+  more simp rule (the units of a monoid lie in its carrier) an earlier version of it could not be
+  used without the option: `simp` did not end at an early lemma on which most of the library rests.
+  With the option this version takes 82 s, 30 of them for one step that does not end and was cut
+  off.
+- In `HOL`, `HOL-Library`, `HOL-Computational_Algebra`, `HOL-Number_Theory`, `HOL-Algebra`,
+  `HOL-Analysis`, `ZF`, `Sequents` and the theory `Table` of the AFP entry `MFOTL_Monitor`, every
+  simplification that asks for a condition without schematic variables was computed with the option
+  off and on: 131,535 simplifications, and no resulting proposition differed. The conditions to be
+  proved fell from 1,422,354 to 599,773.
+- These sessions, and `Simpl`, `Jinja`, `MFOTL_Monitor` and `Munta_Model_Checker` of the AFP, build
+  with the option on without any change.
+
+### What can change
+
+Four things can make a result differ from that with the option off.
+
+**A result that exists only because of `simp_depth_limit`.** Without the option, a condition that
+comes up inside its own proof is refused at last by the limit. On the innermost level no conditional
+rule is applied any more, so the terms there stay as they are, and the conditions around them may be
+provable from that. With the option only the one condition is refused, and all other rules are still
+tried. So a proof found this way can be lost, or take longer. In 10,000 sets of random rules made to
+recur, with limits from 2 to 6, 31 results differed for this reason, and in one more set `simp` no
+longer ended. In 2,000 such sets with the default limit no result differed.
+
+**A further premise that makes a condition unprovable.** The option takes for granted that a
+condition that can be proved can also be proved under more premises. That can fail, since a premise
+is a rewrite rule too. With the facts `c ∈ A` and `x ∈ A ⟹ f x = g x`:
+
+| goal | off | on |
+|---|---|---|
+| `P (f c) ∧ (A = B ⟶ Q (f c))` | `P (g c) ∧ (A = B ⟶ Q (f c))` | `P (g c) ∧ (A = B ⟶ Q (g c))` |
+| `(A = B ⟶ Q (f c)) ∧ P (f c)` | `(A = B ⟶ Q (f c)) ∧ P (g c)` | `(A = B ⟶ Q (f c)) ∧ P (f c)` |
+
+Under the premise `A = B` the condition `c ∈ A` becomes `c ∈ B`, which cannot be proved. In the
+first goal the theorem `c ∈ A` is there already and is used. In the second the condition has failed
+under the premise, and is not tried without it. So the result can depend on the order of the parts
+of a goal. A simplification can also fail to end that ends with the option off, if one of its rules
+stops only because its condition cannot be proved under such a premise. In 8,000 sets of random
+rules without recursion through conditions 4 results differed for this reason, in the 131,535
+simplifications above none.
+
+**Premises whose order or number matters.** The option regards neither the order in which premises
+were assumed, nor a second group of premises that differs from another only in its bound variables.
+Either can decide whether a condition is proved. With a rule that needs two elements of `A`,
+`(∀x∈A. k = 0 ∨ V) ∧ (∀x∈A. ∀y∈A. k = 0)` can be proved with the option off and stay open with it
+on: the condition has failed under `∀x∈A` and is not tried again under `∀x∈A. ∀y∈A`. In the 131,535
+simplifications above this changed no result.
+
+**Functions that answer differently the second time.** The simplifier may call a simproc, congruence
+procedure, solver, subgoaler, looper, mksimps function or handler, or the term order less often than
+before. The option assumes that such a function, called twice on the same arguments within one call
+of the simplifier, answers the second time as the first. The arguments count as the same also if the
+contexts differ in the simp depth, in counters, in `simp_trace`, in the names of the variables made
+for binders, or in context data other than the simpset and the options. So:
+
+- **A simproc with a state** (one that fires once, or a given number of times) must turn the option
+  off where it is added: `Config.put Simplifier.simp_conditions_once false`. A simproc with a budget
+  may otherwise never use it up.
+- Code that changes other context data and then simplifies must do so on
+  `Simplifier.reset_simp_depth` of its context.
+- The interactive mode of `simp_trace_new` turns the option off by itself, since the user may answer
+  differently the second time.
+
+If `simp` leaves a goal that it used to prove, or does not end any more, turn the option off for
+that step. If that helps, `simp_trace` with a high `simp_trace_depth_limit` shows, with the option
+on, which condition was not tried again.
+
+### What it does not do
+
+- **Conditions with schematic variables** are proved as before, each time anew: the proof of such a
+  condition chooses values for the variables.
+- **Recursion through ever larger conditions**, as with `P (f (f x)) ⟹ P (f x)`: each condition is a
+  new one, and `simp_depth_limit` ends it.
+- **Conditions nested deeper than `simp_depth_limit`**: what fails for the limit is tried again at
+  each smaller depth. With 8 rules `(hᵢ ⟹ a) ⟹ a` in place of 7, `simp` tries 7,798 conditions in
+  place of 35.
+- **Loops of rewriting**: see "Loop detection". The two options help each other, and neither
+  replaces the other.
+- **Provers other than that of `simp`**, such as that of `unfold`.
+- If the simpset has more than one solver, as that of `Main` has, a simproc that calls a conversion
+  of the simplifier (`Simplifier.rewrite`) shares no answers between it and the `simp` around it,
+  since a conversion has its solvers in the reverse order.
+
+### What it costs
+
+Measured on one machine, baseline: the option off. The CPU time to build `HOL`, with 20 threads,
+four runs each: 906 s off (890 to 920), 830 s on (819 to 851). 545 statements of theorems of `Main`
+as goals of `simp`: 393 ms off, 375 ms on.
+
+Where nothing comes up again, the option saves nothing. A condition then costs 1.4 to 6 µs more
+where the simplifier has assumed no premise. Each assumed premise adds up to about 1.5 µs, and each
+hypothesis that the theorem of a proved condition rests on about 1 µs. Medians of 15 runs with one
+thread, CPU time in ms:
+
+| goals in which nothing comes up again | number | `Main`, off | on | `HOL_basic_ss`, off | on |
+|---|---|---|---|---|---|
+| conditions that fail | 1 | 0.180 | 0.185 | 0.0065 | 0.0079 |
+| | 256 | 26.9 | 27.9 | 1.27 | 1.79 |
+| | 4096 | 428 | 453 | 20.8 | 32.2 |
+| conditions that are proved | 1 | 0.117 | 0.122 | 0.0098 | 0.0123 |
+| | 256 | 9.81 | 10.7 | 2.05 | 2.78 |
+| | 4096 | 159 | 182 | 34.5 | 51.1 |
+| bound variables with a premise and a condition about each | 32 | 9.34 | 11.4 | 1.26 | 2.53 |
+| | 128 | 166 | 191 | 16.5 | 37.5 |
+| conditions that each assume a premise, with one more condition inside each | 64 | 13.7 | 14.8 | 0.738 | 1.18 |
+| | 1024 | 218 | 246 | 11.9 | 22.6 |
+| 64 conditions, each proved by a rule that rests on 20 hypotheses | | 2.62 | 4.04 | 0.512 | 1.86 |
+
+What a call keeps for a condition takes 150 to 220 bytes where no premise has been assumed, without
+the theorem of a proved one; about 350 bytes where each condition assumes a premise, and 2.6 kB
+under 64 premises about bound variables. Where 32 to 72 conditions all depend on each other it takes
+700 to 820 bytes. All of it is given up when the call ends.
+
+A solver or simproc that runs a search of its own and gives up after a fixed number of goals can
+take longer. Without the option, part of that number goes to conditions that come up again, at
+little cost; with it, all of it goes into new work. In a variant of the library above, whose rules
+let such a search run to its bound of 1000 goals, the whole took as long as before, with some proof
+steps 1.7 to 3.5 times slower and others that ended only with the option.
+
+### For ML code
+
+```ML
+Raw_Simplifier.condition : Proof.context -> cterm -> (Proof.context -> thm option) -> thm option
+Raw_Simplifier.exceeds_simp_depth_limit : Proof.context -> bool
+```
+
+A package that proves conditions of its own inside the simplifier can take part.
+`condition ctxt ct prove` gives the theorem `ct`, a condition without schematic variables: kept from
+before, or proved by `prove` on a context where `ct` counts as being proved. It gives `NONE` where
+`ct` is being proved, has failed before, or `prove` fails. It does not look at the option: where
+`simp_conditions_once` is off, call `prove ctxt` instead. Code that refuses something for
+`simp_depth_limit` asks `exceeds_simp_depth_limit`, so that a failure is known to rest on the limit.
+
 ## Rules that a simpset leaves out
 
 A simpset does not take two kinds of rewrite rules. Nothing is printed.
 
 **A rule that one of its own conditions gives already.** `A ⟹ A` gives the rule `A ⟹ A ≡ True`,
 which adds nothing to its condition `A`. To prove the condition, the simplifier would meet the rule
-again, and so on, 40 calls deep until `simp_depth_limit` ends it. In one measurement such a rule
-made the simplification of `Q (P a)` take 5.6 ms in place of 0.025 ms. These theorems come up as
-instances of general ones, for example of "the value of a homomorphism is in the carrier" at the
-identity: `?x ∈ carrier G ⟹ ?x ∈ carrier G`.
+again, and without `simp_conditions_once` so on, 40 calls deep until `simp_depth_limit` ends it. In
+one measurement, made without it, such a rule made the simplification of `Q (P a)` take 5.6 ms in
+place of 0.025 ms. These theorems come up as instances of general ones, for example of "the value of
+a homomorphism is in the carrier" at the identity: `?x ∈ carrier G ⟹ ?x ∈ carrier G`.
 
 The test: for each condition `A` of a rule, the simplifier makes the rules of the theorem `A ⟹ A`,
 by the same handlers and mksimps function. The rule is left out if it is among them, up to the names
@@ -504,8 +725,9 @@ given) goes on from that depth, so `simp_depth_limit` leaves it fewer nested con
 and under a lowered limit possibly none, than the same simplification started outside.
 `reset_simp_depth ctxt` is `ctxt` with its simpset at depth 0 and a new flag for the tracing of
 `simp_trace_depth_limit`: `simp_depth_limit` treats a simplification with it as one started
-outside (open counters still count what it does). `simp_depth_limit` no longer cuts a
-recursion through it; code that starts it again from inside must end by itself.
+outside (open counters still count what it does), and it shares no conditions with the one around it
+(`simp_conditions_once`). Neither of the two cuts a recursion through it any longer; code that starts it
+again from inside must end by itself.
 
 ## The name and the identity of a solver
 
@@ -522,12 +744,14 @@ solved a goal or to key a cache by it, needs both.
 
 ## Exports for libraries
 
-A library that must also build without this feature gets three values through the
-[dynamic dispatcher](https://github.com/xqyww123/dynamic_dispatcher), the option under the name
-`Raw_Simplifier.loop_detection`, the functions under their own:
+A library that must also build without this feature gets four values through the
+[dynamic dispatcher](https://github.com/xqyww123/dynamic_dispatcher), the options under the names
+`Raw_Simplifier.loop_detection` and `Raw_Simplifier.conditions_once`, the functions under their own:
 
 ```ML
 val get_detection = @{optional_feature Raw_Simplifier.loop_detection :: \<open>string Config.T\<close>};
+val get_conditions_once =
+  @{optional_feature Raw_Simplifier.conditions_once :: \<open>bool Config.T\<close>};
 val get_catch_loop =
   @{optional_feature Raw_Simplifier.catch_loop ::
     \<open>(unit -> thm option) -> (unit -> thm option) -> unit -> thm option\<close>};

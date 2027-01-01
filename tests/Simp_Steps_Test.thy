@@ -1071,15 +1071,15 @@ end;
 
 section \<open>17. The work of the simplifier: \<open>Simp_Visits\<close>\<close>
 
-definition lev :: "nat \<Rightarrow> bool" where "lev n \<longleftrightarrow> True"
+definition lev :: "nat \<Rightarrow> nat list \<Rightarrow> bool" where "lev n bs \<longleftrightarrow> True"
 definition ends :: bool where "ends \<longleftrightarrow> True"
 definition big :: "nat \<Rightarrow> bool" where "big n \<longleftrightarrow> True"
 definition dbl :: "nat \<Rightarrow> nat \<Rightarrow> nat" where "dbl k x = 0"
 definition twice :: "nat \<Rightarrow> nat" where "twice x = x + x"
 consts link1 :: "nat \<Rightarrow> bool"  link2 :: "nat \<Rightarrow> nat \<Rightarrow> bool"  link3 :: "nat \<Rightarrow> nat \<Rightarrow> bool"
 
-lemma lev_1: "lev n \<Longrightarrow> never n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
-lemma lev_2: "lev n \<Longrightarrow> g n \<Longrightarrow> lev (Suc n)" by (simp add: lev_def)
+lemma lev_0: "lev n (0 # bs) \<Longrightarrow> lev (Suc n) bs" by (simp add: lev_def)
+lemma lev_1: "lev n (1 # bs) \<Longrightarrow> lev (Suc n) bs" by (simp add: lev_def)
 lemma chain: "link1 x \<Longrightarrow> link2 x y \<Longrightarrow> link3 y z \<Longrightarrow> never 0 \<Longrightarrow> ends"
   by (simp add: ends_def)
 lemma dbl_Suc: "dbl (Suc k) x = dbl k (x + x)" by (simp add: dbl_def)
@@ -1109,9 +1109,11 @@ local
 
   fun sucs k = funpow k (Thm.apply \<^cterm>\<open>Suc\<close>) \<^cterm>\<open>n::nat\<close>;
 
-  (*two rules for each level, whose conditions fail*)
+  (*two rules for each level, whose conditions fail; no condition comes twice, so with
+    simp_conditions_once their number doubles too*)
   fun levels n =
-    rewrite_by @{thms lev_1 lev_2} (Thm.cterm_of ctxt (\<^term>\<open>lev\<close> $ HOLogic.mk_nat n));
+    rewrite_by @{thms lev_0 lev_1}
+      (Thm.cterm_of ctxt (\<^term>\<open>lev\<close> $ HOLogic.mk_nat n $ \<^term>\<open>[] :: nat list\<close>));
 
   (*one rule, k solutions for each of its first three conditions, none for the last one*)
   fun links k ctxt' =

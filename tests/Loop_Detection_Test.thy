@@ -539,9 +539,11 @@ local
    (check_same name expected (conv rs) s;
     check_same (name ^ ", other order") expected (conv (rev rs)) s);
 
-  (*these rules, made without proof, and these procedures, made anew at each call*)
+  (*these rules, made without proof, and these procedures, made anew at each call; without
+    simp_conditions_once, since most of the procedures have a state*)
   fun with_procs rules procs ctxt' =
-    loop_ss [] rules ctxt' |> fold (fn mk => Simplifier.add_proc (mk ())) procs;
+    loop_ss [] rules ctxt' |> fold (fn mk => Simplifier.add_proc (mk ())) procs
+    |> Config.put Raw_Simplifier.simp_conditions_once false;
 in
 
 val _ =
