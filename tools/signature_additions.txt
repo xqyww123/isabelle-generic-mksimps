@@ -3,6 +3,7 @@
 # `changed`: an entry of the base that has another type here.  dest_ss gives one more field,
 # mksimps_handlers; the owner accepted it (2026-11-23).  Callers that select fields or match
 # with `...` are not affected; a record pattern that names all fields no longer compiles.
+src/Pure/config.ML CONFIG val eq_options
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER type mksimps_handler
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val make_mksimps_handler
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val add_mksimps_handler
@@ -16,6 +17,12 @@ src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val eq_solver
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val simp_loop_detection
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER exception LOOP
 src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val catch_loop
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val simp_conditions_once
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val condition
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val exceeds_simp_depth_limit
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val simps_matching
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val simps_unifying
+src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val del_simps_matching
 changed src/Pure/raw_simplifier.ML RAW_SIMPLIFIER val dest_ss
 src/Pure/simp_steps.ML BOUNDED_COUNT exception EXCEEDED
 src/Pure/simp_steps.ML BOUNDED_COUNT val counting
@@ -29,3 +36,7 @@ src/Pure/simp_steps.ML BOUNDED_COUNT val room
 src/Pure/simp_steps.ML BOUNDED_COUNT val reach_bound
 src/Pure/simp_steps.ML BOUNDED_COUNT val counting_alone
 src/Pure/simp_steps.ML BOUNDED_COUNT val limited_alone
+src/Pure/simplifier.ML SIMPLIFIER val read_simp_pattern
+src/Pure/simplifier.ML SIMPLIFIER val pretty_simps
+src/Pure/simplifier.ML SIMPLIFIER val pretty_simps_matching
+src/Pure/simplifier.ML SIMPLIFIER val pretty_simps_unifying

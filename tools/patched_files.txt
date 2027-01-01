@@ -1,6 +1,9 @@
 src/HOL/Tools/simpdata.ML
 src/Pure/Isar/attrib.ML
+src/Pure/Pure.thy
 src/Pure/ROOT.ML
+src/Pure/Tools/simplifier_trace.ML
+src/Pure/config.ML
 src/Pure/raw_simplifier.ML
 src/Pure/simp_steps.ML
 src/Pure/simplifier.ML

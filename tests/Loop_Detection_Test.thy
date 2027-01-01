@@ -30,25 +30,29 @@ consts lp :: "nat \<Rightarrow> nat"
   lF :: "(nat \<Rightarrow> nat) \<Rightarrow> nat"  lH :: "(nat \<Rightarrow> nat) \<Rightarrow> nat"
 
 ML \<open>
-(*Every warning and every tracing message goes through one dispatcher: a thread that collects
+(*Every writeln, warning and tracing message goes through one dispatcher: a thread that collects
   them keeps them, and they are not printed.*)
-type collector = {warnings: string list Unsynchronized.ref, traces: string list Unsynchronized.ref};
+type collector =
+  {writelns: string list Unsynchronized.ref, warnings: string list Unsynchronized.ref,
+   traces: string list Unsynchronized.ref};
 val collectors = Synchronized.var "message collectors" ([]: (Isabelle_Thread.T * collector) list);
 fun dispatch kind printed ss =
   (case AList.lookup Isabelle_Thread.equal (Synchronized.value collectors)
       (Isabelle_Thread.self ()) of
     SOME c => let val r = kind c in r := implode ss :: ! r end
   | NONE => printed ss);
+val _ = Private_Output.writeln_fn := dispatch #writelns (! Private_Output.writeln_fn);
 val _ = Private_Output.warning_fn := dispatch #warnings (! Private_Output.warning_fn);
 val _ = Private_Output.tracing_fn := dispatch #traces (! Private_Output.tracing_fn);
 
 fun content s = XML.content_of (YXML.parse_body s);
 
-(*what f gives, as a value or as the text of its error, the warnings and the tracing messages it
-  prints*)
-fun collect_all f =
+(*what f gives, as a value or as the text of its error, and the messages it prints*)
+fun collect_messages f =
   let
-    val c = {warnings = Unsynchronized.ref [], traces = Unsynchronized.ref []};
+    val c =
+      {writelns = Unsynchronized.ref [], warnings = Unsynchronized.ref [],
+       traces = Unsynchronized.ref []};
     val _ = Synchronized.change collectors (cons (Isabelle_Thread.self (), c));
     val res = Exn.capture f ();
     val _ = Synchronized.change collectors (filter_out (fn (_, c') => #warnings c' = #warnings c));
@@ -57,7 +61,15 @@ fun collect_all f =
         Exn.Res x => Exn.Res x
       | Exn.Exn (ERROR msg) => Exn.Exn (ERROR (content msg))
       | Exn.Exn exn => Exn.reraise exn);
-  in (res', map content (rev (! (#warnings c))), map content (rev (! (#traces c)))) end;
+    fun texts r = map content (rev (! r));
+  in
+    (res', {writelns = texts (#writelns c), warnings = texts (#warnings c),
+      traces = texts (#traces c)})
+  end;
+
+(*the result, the warnings and the tracing messages*)
+fun collect_all f =
+  let val (res, {warnings, traces, ...}) = collect_messages f in (res, warnings, traces) end;
 
 fun collect f = let val (res, ws, _) = collect_all f in (res, ws) end;
 

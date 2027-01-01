@@ -621,10 +621,6 @@ end
 section \<open>14. Clearing\<close>
 
 ML \<open>
-fun method_tac ctxt s =
-  let val (text, _) = Method.read_closure_input ctxt (Input.string s)
-  in NO_CONTEXT_TACTIC ctxt (Method.evaluate text ctxt []) end;
-
 local
   val ctxt = \<^context>
     |> add_handler "test.kept" {patterns = [\<^prop>\<open>P x\<close>], priority = 0, kept = true} default_rules

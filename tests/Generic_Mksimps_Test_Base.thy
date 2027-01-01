@@ -36,6 +36,11 @@ fun mk_thm ctxt s = Skip_Proof.make_thm (Proof_Context.theory_of ctxt) (read_pro
 (*s assumed, as the simplifier assumes a premise*)
 fun assume_prop ctxt s = Thm.assume (Thm.cterm_of ctxt (Syntax.read_prop ctxt s));
 
+(*the method text s as a tactic*)
+fun method_tac ctxt s =
+  let val (text, _) = Method.read_closure_input ctxt (Input.string s)
+  in NO_CONTEXT_TACTIC ctxt (Method.evaluate text ctxt []) end;
+
 fun eq_props (ts, us) = eq_list (op aconv) (ts, us);
 fun eq_prop_sets (ts, us) = eq_set (op aconv) (ts, us);
 

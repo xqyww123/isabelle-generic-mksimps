@@ -20,6 +20,9 @@ the simplifier (structures `Simp_Steps` and `Simp_Visits`) and
 `Simplifier.reset_simp_depth`, and a loop detection for the simplifier, off by default: where its
 rewriting repeats itself, it can leave the cycle and go on, or raise an exception at once.
 
+`print_simpset "p"` prints the simp rules that match a pattern, then the others that unify with it, and
+`[[simp del: "p"]]` deletes the matching ones.
+
 Two things change what `simp` does without being asked for (a third, for simpsets with a mksimps
 function of their own, is at the end of "Pitfalls"). Within one call it proves a condition of a
 conditional rule only once, also where stock Isabelle tries it again and again without end; the
@@ -27,8 +30,8 @@ option `simp_conditions_once` is on by default and can be turned off. And a simp
 rewrite rules that say nothing, such as those of `A ⟹ A` and `t = t`. Each is described in its own
 section below.
 
-This package changes Isabelle2026 only. The options `simp_loop_detection` and `simp_conditions_once`
-are its only Isar syntax.
+This package changes Isabelle2026 only. Its Isar syntax is the options `simp_loop_detection` and
+`simp_conditions_once`, and the forms with a pattern of `print_simpset` and of the attribute `simp`.
 
 ## The interface
 
@@ -95,6 +98,130 @@ ctxt |> Simplifier.set_mksimps my_mksimps |> Simplifier.del_mksimps_handler \<^c
 
 There, handlers for the parts of a conjunction are not called. In the AFP, `AutoCorres2` has such a
 function (`UMM_Proofs.set_array_bound_mksimps`), and its theory `open_struct` fails for this reason.
+
+## Simp rules by a pattern
+
+| | |
+|---|---|
+| `print_simpset "p"` | prints the rules of the simpset that match `p`, then the other rules that unify with it |
+| `print_simpset (match) "p"` | prints the matching rules |
+| `print_simpset (unify) "p"` | prints all rules that unify, the matching ones among them |
+| `[[simp del: "p"]]` | deletes the matching rules; several patterns can be given |
+
+A rule *matches* if it is an instance of the pattern, and *unifies* if the two have a common instance.
+For example, `declare [[simp del: "(_::nat) + 0"]]` deletes for the rest of the theory,
+`using [[simp del: "(_::nat) + 0"]] by simp` for one proof, and
+`by (use [[simp del: "(_::nat) + 0"]] in simp)` for one method call.
+
+This differs from two things that Isabelle has: `find_theorems simp: "t"` searches the named theorems
+and not the simpset, and `simp del: h` makes the rules of `h` anew and deletes these. Where a mksimps
+handler makes another rule of `h` by then, the stored rule stays, with the warning "Rewrite rule not in
+simpset"; deletion by a pattern looks only at the stored rules.
+
+### What a pattern is compared with
+
+The simplifier stores, and `print_simpset` prints, a rule as `A1 ⟹ … ⟹ An ⟹ l ≡ r`.
+
+| pattern | compared with |
+|---|---|
+| a term `l` | the left-hand side |
+| `l ≡ r` | both sides; the conditions are not looked at |
+| `A1 ⟹ … ⟹ An ⟹ l ≡ r` | the whole rule, with the same number of conditions in the same order |
+| `l = r`, `A1 ⟹ … ⟹ An ⟹ l = r` | read with `≡` in place of this `=` |
+| `A1 ⟹ … ⟹ An ⟹ c`, `c` no equation | read as `A1 ⟹ … ⟹ An ⟹ c ≡ _` |
+
+So of the rules `P ?x ⟹ f ?x ≡ 0` and `Q ?x ⟹ f ?x ≡ 1`, `f _` matches both, `f _ = 0` and
+`P _ ⟹ f _ = 0` only the first.
+
+- **`a = b` is a rule that rewrites `a` to `b`**; a rule that rewrites the equation is `(a = b) = _`. So
+  `card _ = 0` finds `card.empty` and `card.infinite`, which rewrite `card _` to `0`; `card_0_eq`, which
+  rewrites the equation `card A = 0`, is found by `(card _ = 0) = _`. This differs from
+  `find_theorems simp: "a = b"`. In particular `_ = _` matches every rule that rewrites a HOL term. The
+  first line of the output shows the pattern as it was read. In FOL and ZF `⟷` is read as `≡` too.
+- **The rule is the stored one**: the theorem `a ≠ b` gives `(a = b) ≡ False`, and `a ∈ S` gives
+  `a ∈ S ≡ True`. In a pattern, a statement that is no equation is a left-hand side, also after
+  conditions. For the theorem `x ∉ set xs ⟹ x ∉ set (remove1 y xs)` write
+  `_ ∉ set _ ⟹ (_ ∈ set (remove1 _ _)) = False`; for `a ≠ b` write `(a = b) = False`.
+- **The left-hand side is compared as a whole.** `print_simpset "card"` finds nothing. For all rules
+  that mention `card`, search the output of `print_simpset` without a pattern.
+- **Variables**: `_` and `?x` stand for any term, a free variable `x` only for itself, as in
+  `find_theorems`. `?thesis`, `?case` and names bound by `is` or `let` are not expanded: `?lhs` alone
+  matches every rule, so write the term out. In a condition, `_` is a formula; `PROP _` stands for any
+  condition, also one with `⋀` or `⟹`.
+- **Types**: a pattern without a type constraint matches at every type. Apart from numerals of schematic
+  type, such as `(2::?'a1)`, the output does not show types, so a pattern copied from it can match more
+  rules than the one it came from: `?y + 0 ≡ ?y`, copied from `Nat.add_0_right`, also matches
+  `add.right_neutral`. Write `(_::nat) + 0` to restrict it. `?'a1` is read with the sort `type`, so
+  `(2::?'a1)` in a pattern is an error: write `2`, or copy from the output under
+  `declare [[show_sorts]]`, which shows all types with their sorts.
+
+Simprocs, congruence rules and the rest of the simpset are neither printed nor deleted.
+
+A rule is printed with the name of its theorem. Some have none, such as a rule declared by
+`lemma [simp]: …`, or by `declare a [simp]` in a locale or a `context … begin` block. After the end of
+such a block in a theory, or of an `instantiation`, the rule can be printed as `??.local.a`: the theorem
+is `a`, and `??.` marks a name that cannot be written.
+
+### Deleting
+
+`print_simpset (match) "p"` prints exactly the rules that `[[simp del: "p"]]` deletes in the same
+context. Print first, then delete with the same pattern. If no rule matches, a warning says so.
+
+A printed rule can itself be taken as the pattern, without the types at its numerals. It then also
+matches every rule that is an instance of it, so no pattern deletes `add.right_neutral` and keeps its
+instance `Nat.add_0_right`, or deletes `f x = 0` and keeps `P x ⟹ f x = 0`. Name the theorem instead,
+`declare add.right_neutral [simp del]`, or add the one to keep again:
+`using [[simp del: "_ + 0"]] by (simp add: Nat.add_0_right)`.
+
+What follows `del:` is a pattern in the attribute, also without quotes, and a theorem in the method:
+`[[simp del: add_Suc_right]]` reads a variable, deletes nothing and warns. For the theorem write
+`declare add_Suc_right [simp del]` or `simp del: add_Suc_right`.
+
+After `[[simp del: "p"]]`, a term that the deleted rules rewrote can still be rewritten by
+
+- a more general rule: `add.right_neutral` still rewrites `n + 0` after deletion by `(_::nat) + 0`. The
+  second group of `print_simpset "p"` shows such rules. It can leave out a rule for which unification
+  would have to guess a function: `inv_into_f_f` for `inv_into _ _ (Suc _)`;
+- a rule that comes later. The attribute acts on the rules in the simpset at that moment.
+  `using [[simp del: "p"]] by (simp add: h)` uses the rules of `h`, and a premise or a chained fact can
+  give a rule too. A theory that merges with one that still has the rule has it again;
+- a simproc: after `[[simp del: "(_ + _ = _ + _) = _"]]`, `nateq_cancel_sums` still turns `a + b = a + c`
+  on `nat` into `b = c`.
+
+To find what can rewrite a term `t` of a goal, `print_simpset "t"`; if `t` is an equation, write
+`t = _`. The two groups together have the rules of the simpset that can rewrite `t`. Not listed are
+simprocs, and what is added only when the method runs: the rules of `simp add:`, premises and chained
+facts. `simp_trace` shows what was used.
+
+### In locales and blocks
+
+Like every attribute, `declare [[simp del: "p"]]` in a locale is applied again where the locale is
+entered or interpreted, and its pattern is transformed with it.
+
+- At an interpretation, also one that exists already, the parameters in the pattern are instantiated, and
+  every matching rule of that context is deleted, also those not from the locale. The instantiated pattern
+  can be far more general than the one written: after `declare [[simp del: "R _ _"]]` in a locale with
+  parameter `R`, an interpretation with `=` on `nat` for `R` deletes every rule whose left-hand side is an
+  equation of `nat`; with the identity for `f`, `f _` becomes `_`. No message appears.
+- A class is always interpreted in the theory: `declare [[simp del: "_ + 0"]]` in `context monoid_add`
+  also deletes `add.right_neutral` and `Nat.add_0_right` from the theory, while
+  `print_simpset (match) "_ + 0"` there shows only the rule of the class.
+- Entering the locale again starts from the simpset that the theory has by then, and the deletion is
+  applied to it.
+
+So write this in a locale or class only if the rules should be gone at every interpretation.
+
+A `declare [[simp del: "p"]]` in a block `context … begin … end` stays in force after the `end`, as
+`declare a [simp del]` does. Only a pattern with a variable `x` that the block fixes changes there: in a
+locale `f x` becomes `f ?x`; directly in a theory `x` stays a free variable, so the rules of the block,
+which then have `?x`, are there again. For a deletion that ends with the block, write
+`context notes [[simp del: "p"]] begin … end`.
+
+### For ML code
+
+`Simplifier.simps_matching`, `simps_unifying` and `del_simps_matching` take a pattern as a term, with
+`≡`; `read_simp_pattern` reads one from a text as the command and the attribute do, and `pretty_simps`,
+`pretty_simps_matching` and `pretty_simps_unifying` give the output of the command.
 
 ## Bounds on the steps and on the work of the simplifier
 
