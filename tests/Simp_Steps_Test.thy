@@ -1187,6 +1187,30 @@ in
           (basic_ss @{thms twice_def} ctxt' |> Simplifier.add_cong @{thm fc_cong})
           \<^cterm>\<open>fc (fc (twice (Suc n)))\<close>);
 
+  (*a simproc that is called, 2 events: one that gives nothing; one that gives a rule, after which
+    the result is visited; where a bound refuses the events, it is not called*)
+  val _ =
+    let
+      fun by_proc result ctxt' =
+        let
+          val simproc =
+            Simplifier.make_simproc ctxt
+             {name = "called", kind = Simplifier.Simproc, lhss = [\<^term>\<open>ping x\<close>],
+              proc = fn _ => fn _ => fn _ => result, identifier = []};
+        in Simplifier.rewrite (basic_ss [] ctxt' |> Simplifier.add_proc simproc) ct end;
+      fun called n =
+        (case Events.logged (Simp_Visits.counting n (by_proc NONE)) ctxt of
+          ((result, k), events) =>
+            (case result of Exn.Exn Simp_Visits.EXCEEDED => true | _ => false, k,
+              member (op =) events "procedure called"));
+    in
+      counts_exactly (3 + 2 + 2) "a simproc that gives nothing" (by_proc NONE);
+      counts_exactly (4 + 2 + 2) "a simproc that gives a rule"
+        (by_proc (SOME @{thm ping_zero [THEN eq_reflection]}));
+      check "17: a simproc within the bound" (called 7 = (false, 7, true));
+      check "17: a simproc beyond the bound is not called" (called 6 = (true, 7, false))
+    end;
+
   (*a call whose term is larger than the bound does not start: no run is traced*)
   val _ =
     check "17: at most 2 events, 3 nodes"

@@ -727,8 +727,10 @@ fun limited bound f ctxt =
 
 Approved by the owner on 2026-12-29: a count of the visited positions replaces `Simp_Calls`, the count of
 calls approved the day before; the size of terms counts too (「可以」).
+Approved on 2027-01-01: a simproc that is called counts two events (「同意，simproc 算 2」).
 13.4 is commit `ff8130f`, 13.5 the merge `4d9ef40` in `extended_cong`; the package `concept` makes the change of
-13.7 after that.
+13.7 after that. The two events for a simproc are in neither commit: they come in a later one here, and in
+`extended_cong` with its next merge.
 Names of functions without a structure are those of `Pure/raw_simplifier.ML`, unless another file is named.
 
 ### 13.1 What it is for
@@ -759,7 +761,8 @@ The simplifier goes through a term from the outside in, and rewrites it from the
 it goes into the parts first (`subc`), then looks for rules and simprocs for the term there (`rewritec`).
 After a step it goes into the result again, but for the parts that are in normal form already.
 
-An event of `Simp_Visits` is a visit, or a node that comes in with the term of a call or that a change adds:
+An event of `Simp_Visits` is a visit, or a node that comes in with the term of a call or that a change adds; a
+simproc that is called counts two events:
 
 1. **A visit**: one entry into a term at a position, that is, one evaluation of `subc`. A position is visited
    once, and again after each step of a rewrite rule and each beta step there; after a change of a premise,
@@ -767,7 +770,11 @@ An event of `Simp_Visits` is a visit, or a node that comes in with the term of a
    parts that a congruence rule leaves alone, are not visited.
 2. **The size of terms.** Each node of the term with which a call begins is one event, and so is each node by
    which a step or a beta step makes the term larger. They count beside the visits, whether the node is
-   visited or not. A node is a constant, a variable or an abstraction (`size_of_term`).
+   visited or not. A node is a constant, a variable or an abstraction (`size_of_term`). A condition that
+   `simp_conditions_once` answers, instead of proving it again, counts its nodes too, but no visit.
+3. **A simproc that is called**: two events for each, one number for all simprocs, whether it gives a rule or not.
+   It is called where its pattern matches and neither a rewrite rule nor a simproc tried before it applies. A
+   congruence procedure counts nothing itself; the measurement and the approval are on simprocs only.
 
 The size is counted for each call. A condition and a premise of an ordinary congruence rule are simplified by
 calls of their own, so a node under `d` nested congruence rules counts `d + 1` times, whether it was there at
@@ -781,7 +788,26 @@ builds or instantiates it. With visits alone two cases stay open:
 - A condition that doubles under a weak congruence rule: `pp (if c then h x x else y) ⟹ pp (if c then x else
   y)` with `if_weak_cong`. Each condition is a term of its own, so counting what steps add does not see it.
 
-Examples, with the simpset cleared but for the rule named:
+Point 3 makes the events more alike in time. The number is measured, on 52,472 calls of the tactics of `simp` and `auto`
+with at least 100 events, in HOL, HOL-Algebra, HOL-Analysis and three AFP entries:
+
+| a simproc counts | 0 | 1 | 2 | 3 | 4 | 10 |
+|---|---|---|---|---|---|---|
+| time for an event, the typical factor between two calls | 3.14 | 2.33 | 2.16 | 2.13 | 2.16 | 2.54 |
+
+- 2, 3 and 4 do about equally well. Of these, 2 is best where an event takes longest: in the slowest per cent of the
+  calls it takes at least 3.7 times the median, with 3 and 4 at least 4.5 and 5.3 times. It also needs the smallest
+  bounds.
+- Two events are not the time of a simproc, which on average takes a quarter of the time of an event. Of all calls of
+  simprocs, 94 % are those of `Record.update` and `Record.select_update`, whose patterns match every term. So these
+  two are called wherever no rule applies, and the events for simprocs mostly mark such positions. If the record
+  package changes these two, the number has to be measured again.
+- It does not reach what solvers cost, linear arithmetic above all: a third of the time, and no event. Nor does the
+  slowest per cent get better over all these libraries together: with 0 it begins at 3.2 times the median.
+- Not confirmed in full: on three further AFP entries 2 is best for the calls whose simpset has simprocs. With the
+  other calls included (`simp only` and the like) the same rule gives 6; 2 is still much better than 0 there.
+
+Examples, with the simpset cleared but for the rule named, and without simprocs:
 
 | term | rule | visits | count |
 |---|---|---|---|
@@ -825,9 +851,10 @@ instantiating one, and the work on premises.
   faster, but only with beta redexes inside each other. Example of a term to which a congruence rule applies,
   with `Let_def`: `let f = λx. h x x in if c then f (f (... a)) else b`, where each further application of `f`
   doubles the time.
-- The time of one ML function that the simplifier was given, apart from the visits it makes: a simproc (linear
-  arithmetic with many premises), congruence procedure, solver, looper, subgoaler, mksimps function or handler,
-  term order; in `extended_cong` also a condition solver.
+- The time of one ML function that the simplifier was given: a simproc (linear arithmetic with many premises),
+  congruence procedure, solver, looper, subgoaler, mksimps function or handler, term order; in `extended_cong` also
+  a condition solver. Only a simplification that it starts makes further events, and the two events for a simproc
+  do not depend on its time.
 - Many premises: the time for an event grows with their number. Before each visit of a premise the rules of all
   the others are added to the simpset (`add_rrules`), a changed premise is moved past those after it by
   inferences (`disch`), and `rebuild` adds the rules once more. For `p` premises with one rule each, a round
@@ -853,8 +880,9 @@ structure Simp_Visits = Bounded_Count(exception EXCEEDED);
 In `Pure/raw_simplifier.ML`, before `rewritec`:
 
 ```ML
-(*events of Simp_Visits beside the visits: the nodes of the term that a call begins with, and
-  those that a change from ct to ct' adds; parts that are not visited cost time too*)
+(*events of Simp_Visits beside the visits and the simprocs called: the nodes of the term that a
+  call begins with, those of a condition that is answered (see condition), and those that a change
+  from ct to ct' adds; parts that are not visited cost time too*)
 fun count_nodes ctxt nodes =
   if is_some (Simp_Visits.count ctxt) then Simp_Visits.charge (nodes ()) ctxt else ();
 
@@ -870,6 +898,10 @@ fun count_step ctxt ct ct' = (Simp_Steps.step ctxt; count_growth ctxt ct ct');
 - `subc` begins with `Simp_Visits.step ctxt`; `rewrite_cterm` begins with `count_term`.
 - `count_step` takes the place of `Simp_Steps.step` in `rewritec` and in `congc`.
 - `count_growth` is called at the two beta steps, in `rewritec` and in `subc`.
+- `proc_rews` in `rewritec` begins with `Simp_Visits.charge 2 ctxt` once the pattern of a simproc matches: before the
+  call, so that a call whose events a bound refuses is not made. `extended_cong` has a `proc_rews` of its own, which
+  gets the same line.
+- `condition` calls `count_term` where `simp_conditions_once` answers a condition without a call.
 - The loop detection (`rewrite_step`) fills the counters of either kind: 13.6.
 
 ### 13.5 In `extended_cong`, and so in `search_visibility` and `concept`
@@ -941,6 +973,11 @@ It lets through `prime 7`, `(3::nat) ^ 6 mod 7 = 1`, and closure under an operat
 interval of five numbers, but not `prime 13`, nor closure for a set of three given by its elements. The work for
 such a closure grows with the square of the set, so a larger number only moves the limit.
 
+4000 belongs to the count without the events for simprocs. With them the same conditions count 3.1 to 3.6 times as
+much (`prime 7` 5144, `prime 13` 15,312), and 4000 would end the first two of those named above. By the counts taken
+before `simp_conditions_once`, a bound from 10,788 to 15,311 keeps the outcomes of the 21 conditions tried. `concept`
+sets its number when it takes the change.
+
 ### 13.8 What it costs
 
 Without a counter, one look for a counter at each visit: 1 to 3 % of the cpu time of building HOL, where two
@@ -948,6 +985,20 @@ builds of the same state differ by up to 2 %. A call could look once and hand th
 that can be measured there. The look at each visit stays: every event counts on the counters of the context
 where it happens, and in `extended_cong` the answer would have to be renewed in `run_with` and in both
 functions `run_of`, since `apart` opens counters inside a call.
+
+Each simproc called adds one more look. Three simplifications without a counter, before and after that change, each
+the least of 27 runs:
+
+| simplification, simpset of `Main` | before | after |
+|---|---|---|
+| 364 statements of theorems of `Main` | 154.1 ms | 156.8 ms |
+| arithmetic on `int`, 60 times | 109.2 ms | 110.4 ms |
+| `(2::nat) ^ 40 mod 7 < 7`, 8 times | 343.0 ms | 355.1 ms |
+
+That is 1 to 4 %, but the looks explain only a part of it. One takes 23 ns, and with 42,481, 9,240 and 226,096 simprocs
+called they make 0.6, 0.2 and 1.5 %. A term for which no simproc is called differed by 0.7 %, and three runs of the
+same state differ by up to 1.7 %. Each call of a simproc looks into the context several times anyway: reading
+`simp_debug` takes 27 ns, and setting `simp_trace` for the simproc 200 ns.
 
 ### 13.9 Considered
 
@@ -960,13 +1011,18 @@ functions `run_of`, since `apart` opens counters inside a call.
   one. So `n` events could stand for `n²` visits.
 - **The size of the term at each visit as the count.** It follows the cost of eta conversion more closely, but
   counts every deep term to which nothing applies by about the square of its size, and costs that much.
+- **Another number for a simproc.** With 1 the time for an event varies a little more, but an endless rule in a small
+  simpset ends sooner under the bound that goes with the number: after 54 ms, with 2 after 147 ms, with 0 after 12 ms.
+  With 3 the time for an event varies about as much as with 2, and the bounds are larger.
+- **A node as a tenth of a visit.** It gains next to nothing beside the events for simprocs, and with whole numbers
+  the unit would have to be ten times smaller.
 - **For a premise of a congruence rule only what it adds.** `rewrite_cterm` cannot tell such a premise from
   another term.
 - **The rules added for premises as events.** A few dozen premises would use up the bound.
 - **Counting the beta steps in parts that are not visited**, by contracting before a congruence rule is applied:
   closes one place only, and changes what a step is.
 - **Filling the visits first in the loop detection.** Ends the wrong run where 150 or 400 steps are bounded
-  inside 4000 visits.
+  inside a bound of some thousand events of `Simp_Visits`.
 - **One slot in the context for all instances**, a table from the kind of event to its counters. It saves a slot
   for each instance, but a slot in the functor is more elegant (the owner, 2026-12-28:
   「这里优雅性要比节约一个 Proof_Data 更重要」).

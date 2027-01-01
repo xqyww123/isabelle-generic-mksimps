@@ -1045,7 +1045,7 @@ in
     is asked again beside it*)
   val rules = ["C \<Longrightarrow> A", "F \<Longrightarrow> A", "F", "A \<Longrightarrow> A'", "C \<Longrightarrow> C'", "D \<Longrightarrow> D'", "A \<Longrightarrow> D", "Q (a::'a) \<Longrightarrow> D"];
   val _ =
-    [1000, 3000] |> List.app (fn n =>
+    [3000, 9000] |> List.app (fn n =>
       same_result_by check_same_by_other_rules
         ("C fails by a bound inside A, bound " ^ string_of_int n) 40
         (problem (rules @ growing) [] "A' \<and> C'" |> by_code "c" "D' \<Longrightarrow> C" (bounded n))
@@ -1071,7 +1071,7 @@ in
           ! reached);
       in
         check ("a bound in code that goes on, " ^ name ^ ": one of the bounds is reached in D")
-          (map reached_in_D [20, 50, 100, 1000] = [false, false, true, false])
+          (map reached_in_D [50, 200, 400, 3000] = [false, false, true, false])
       end);
 
   (*subsets among which one condition reaches a bound each time*)
@@ -1090,7 +1090,7 @@ in
   (*a failure that is not kept, for want of room, still passes on what was left out in it*)
   val rules = ["B \<Longrightarrow> A", "F \<Longrightarrow> A", "F", "A \<Longrightarrow> A'", "B \<Longrightarrow> B'", "C \<Longrightarrow> W", "A \<Longrightarrow> C"];
   val _ =
-    [500, 1000, 3000, 10000] |> List.app (fn n =>
+    [1500, 3000, 9000, 30000] |> List.app (fn n =>
       same_result_by check_same_by_other_rules
         ("a failure without room, bound " ^ string_of_int n) 40
         (problem (rules @ growing) [] "A' \<and> B'"
@@ -1369,7 +1369,7 @@ local
   (*where nothing recurs, the counts are those without the option*)
   val deep = problem ["C1 x \<Longrightarrow> C x", "C2 x \<Longrightarrow> C1 x", "C x \<Longrightarrow> E x", "D x \<Longrightarrow> E x"] ["C2 x"] "E (x::'a)";
 
-  (*an answer counts the nodes of the condition, not its visits and steps*)
+  (*an answer counts the nodes of the condition, not its visits, simprocs and steps*)
   val rules = ["E z = E' z", "C (z::'a) = E z", "C (z::'a) \<Longrightarrow> f z = (z::'a)"];
   val twice = problem rules [] "Q (f (z::'a)) (f z)";
   val fails = problem rules [] "C (z::'a)";

@@ -264,7 +264,7 @@ condition leads to the later conditions again: those with schematic variables ar
 others are answered, which still counts events. A looper that gives back its subgoal never ends. A
 bound on `Simp_Visits` ends such work, and also rewriting that never ends: one bound alone ends
 every simplification, but for a single ML function that does not return (see "What is not bounded").
-An event is a visit or a node:
+An event is a visit or a node, and a simproc that is called counts two events:
 
 - **A visit.** The simplifier goes through a term from the outside in, and rewrites it from the inside
   out. Each time it enters a term at a position is a visit. A position is visited once, and again
@@ -279,8 +279,15 @@ An event is a visit or a node:
   or a mksimps handler starts. Nodes count whether they are visited or not, since parts that are not
   visited cost time too. A condition that `simp_conditions_once` answers counts its nodes too, but
   no visit.
+- **A simproc that is called**, two events, whether it gives a rule or not. It is called where its
+  pattern matches and neither a rewrite rule nor a simproc tried before it applies. The number is
+  measured, on calls of `simp` and `auto` in HOL, HOL-Algebra, HOL-Analysis and some AFP entries: with
+  two to four the count follows the time about equally well, and two needs the smallest bounds. Two
+  events are not the time of a simproc: nearly all calls of simprocs are those of two of HOL's record
+  package, whose patterns match every term, so these events mostly mark the positions where no rule
+  applies. A congruence procedure counts nothing itself.
 
-For example, with a simpset without congruence rules:
+For example, with a simpset without congruence rules or simprocs:
 
 | term | rule | visits | nodes | count |
 |---|---|---|---|---|
@@ -308,10 +315,10 @@ A simplification makes no more steps than visits, so here the bound on the visit
 it.
 
 To choose a bound: `asm_full_simp_tac` with the simpset of `Main`, on a sample of 1017 statements of
-theorems of `Main` as goals (each cut off after 0.5 s), counted 54 events in the median and at most
-2672 in 99% of them (3498 with `simp_conditions_once` off). An event took 4.0 µs in the median, and
-between 1.8 and 11.8 µs in 98% of the goals. Arithmetic on numerals counts much: with the simpset of
-`HOL-Computational_Algebra.Primes`, `prime (7::nat)` counted 1488 events and `prime (13::nat)` 4438.
+theorems of `Main` as goals (each cut off after 0.5 s), counted 204 events in the median and at most
+5608 in 99% of them (6162 with `simp_conditions_once` off). An event took 1.4 µs in the median, and
+between 0.6 and 4.1 µs in 98% of the goals. Arithmetic on numerals counts much: with the simpset of
+`HOL-Computational_Algebra.Primes`, `prime (7::nat)` counted 5144 events and `prime (13::nat)` 15312.
 A term with more nodes than the bound is refused at once.
 
 ### What is not bounded
@@ -325,12 +332,12 @@ function that does not return. The following can still take long, some of it wit
   in such a term, the number of these steps can grow exponentially with the nesting, or faster. With the
   simpset of `Main` and `Let_def`, a bound of 4000 ends the simplification of
   `let f = λx. h x x in if c then f (f (... a)) else b` after 9 ms with `f` applied 15 times, and after
-  72 ms with 18; each further application doubles the time.
+  74 ms with 18; each further application doubles the time.
 - A single ML function that the simplifier was given, apart from the steps and events it makes: the body
   of a simproc or congruence procedure, a solver, a looper, a subgoaler, a mksimps function or handler, a
   term order.
 - Many premises: the work for them grows with the square of their number. With `HOL_basic_ss`, a goal of
-  600 atomic premises counted 3606 events and took 240 ms.
+  600 atomic premises counted 3606 events and took 250 ms.
 - Backtracking in a prover that starts no simplification, such as that of `unfold`. It ends, but the
   number of attempts for one rule can be exponential in the number of its conditions.
 - Work on large types: their size is not counted.
