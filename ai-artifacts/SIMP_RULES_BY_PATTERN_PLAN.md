@@ -133,7 +133,7 @@ val del_simps_matching: term -> Proof.context -> Proof.context
 
 extended_cong keeps its rules for other relations in the same net, with their left-hand side in `elhs`,
 and `dest_simps` leaves them out. As these functions work on `rrule`, a pattern `l` finds them as it
-stands. How a pattern `a R b` finds them is decided for the merge (section 7).
+stands. How the other patterns select them there: section 7, step 4.
 
 ### 4.2 `Pure/simplifier.ML`
 
@@ -347,10 +347,22 @@ A new theory `contrib/generic_mksimps/tests/Simp_Pattern_Test.thy`, in the sessi
 2. Build of `Generic_Mksimps_Test` and code review.
 3. Commit, then the merges through extended_cong, search_visibility, concept and dev_patches to
    `daily`, each on the owner's order.
-4. Before the merge into extended_cong: decide how patterns select its relation rules. A theorem
+4. **[owner]** In the merge into extended_cong, patterns select its relation rules as follows. A theorem
    `a R b` gives there a relation rule, which rewrites `a` to `b`, and a companion rule
-   `(a R b) ≡ True`; as planned here, `a` finds the first and `a R b` the second, and two relation rules
-   with the same left-hand side cannot be told apart.
+   `(a R b) ≡ True`.
+
+   | pattern | selects |
+   |---|---|
+   | `a` | all rules that rewrite `a`, relation rules among them |
+   | `a R b` | the relation rule and its companion, as `simp del: h` does |
+   | `(a R b) = True` | the companion |
+   | `a = _` | rules of `≡` only |
+
+   Relation rules are printed in the same groups as the others, without a heading of their own.
+
+   **[design]** With conditions, `A ⟹ a R b` selects both rules in the same way, with these conditions.
+   The code for this belongs to extended_cong; there `l ≡ _` is the same as `l` (3.1, point 3) only for
+   the rules of `≡`.
 5. Tell "concept C": its design mentions `[simp del]` of a field, and its decision about context facts
    in the handler depends on what deletion can do.
 
