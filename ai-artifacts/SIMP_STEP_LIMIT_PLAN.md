@@ -23,9 +23,12 @@
 - **受限的运行**：经 `Simp_Steps.limited` 运行的一段 ML 代码（第 2 节）。受限的运行可以一个套一个；套在外面的叫外层，套在里面的叫里层。
 - **只在自己的上限上跑的运行**（代码里叫 bounded run alone）：经 `limited_alone` 或 `counting_alone` 运行的一段 ML 代码（第 2 节）。
   它的新计数器顶替 context 开着的全部计数器，meter 也在内。
+- **在另一次运行之外的运行**（代码里叫 bounded run outside another one）：经 `limited_outside` 运行的一段 ML 代码（第 14 节）。
+  它的新计数器只顶替那一次运行的计数器。
 - **开着的、已结束的步数计数器**：一次受限的运行开始时，它的计数器成为开着的；这次运行一结束（无论怎样结束）就成为已结束的，从此不计数、不引起拒绝。
 - **context 带着的计数器**：context 里存着一列步数计数器，最里层的在前；它们是造这个 context 时所在的各层受限运行的计数器。
-  在一次只在自己的上限上跑的运行里面，这一列从那次运行的计数器起算，外面各层的不在其中。
+  在一次只在自己的上限上跑的运行里面，这一列从那次运行的计数器起算，外面各层的不在其中；
+  在一次"在另一次运行之外的运行"里面，只少那一次运行的计数器。
 - **余地**：一个开着的计数器的上限减去它已经记的步数。余地是 0 就是已经记满 N 步。
 - **一步被拒绝、计数器到达上限**：要走一步时，context 带着的开着的计数器里若有一个没有余地，或者已经到达了上限，这一步就被拒绝（抛异常 `EXCEEDED`）。
   - 若此前它们都还没有到达上限：这被拒绝的一步照样在每一个上面记一次。于是没有余地的那些记成了 N+1，这就叫**到达了上限**。
@@ -79,9 +82,11 @@ sig
   val limited: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
   val counting_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
   val limited_alone: int -> (Proof.context -> 'a) -> Proof.context -> 'a option
+  val limited_outside: Proof.context -> int -> (Proof.context -> 'a) -> Proof.context -> 'a option
   val meter: Proof.context -> Proof.context * (unit -> int)
   val step: Proof.context -> unit
   val charge: int -> Proof.context -> unit
+  val reach_bound: int -> Proof.context -> 'a
   val room: Proof.context -> int option
   val count: Proof.context -> int option
   val inherit: Proof.context -> Proof.context -> Proof.context
@@ -140,9 +145,9 @@ structure Simp_Steps = Bounded_Count(exception EXCEEDED);
   - 用处：量一段可能在所有 `limited` 之外跑的工作走了多少步（那里 `count` 是 `NONE`）。`concept` 的一次搜索在入口开一个，出口读数，作为缓存条目里的步数。
 - **`limited_alone N f ctxt` 与 `counting_alone N f ctxt`**：就是 `limited` 与 `counting`，只是新计数器不放在 `ctxt` 开着的计数器前面，而是顶替它们，meter 也在内。
   - `f` 收到的 context 只带这一个计数器；`ctxt` 的计数器不记 `f` 里的步，也不结束 `f`，哪怕其中一个已到达上限。
-  - 这是离开一个 context 开着的计数器的唯一办法：本设施别的操作都不拿走开着的计数器（`inherit` 只添）。
-    所以在 `limited`、`counting` 或这两个运行交给 `f` 的 context 派生出的 context 上，每一步要么记在那次运行的计数器上，
-    要么记在它里面一次 `limited_alone` 或 `counting_alone` 的计数器上。
+  - 除它们之外只有 `limited_outside`（第 14 节）拿走开着的计数器，而且只拿一个（`inherit` 只添）。
+    所以在 `limited`、`counting` 或这三个运行交给 `f` 的 context 派生出的 context 上，只要这些运行还没有结束，每一步要么记在那次运行的计数器上，
+    要么记在它里面一次 `limited_alone`、`counting_alone` 或 `limited_outside` 的计数器上。
   - 用处（`concept`）：带上限的一次消条件（`Concept_Search.within_bounds`），与一条 fact 进查找表时在消条件的 simpset 里的那次化简
     （`Concept_Type.closing_rewrite`），用 `limited_alone`，步数只记在自己的上限上；
     查找 fact 的 solver 把定理化成 HHF normal form 的那次改写也用它（`Concept_Search.rewriting_alone`）。
@@ -179,17 +184,19 @@ val result: thm option option =
 1. **不设上限就没有变化**：context 没有开着的计数器时，`step` 立刻返回，simplifier 的结果与 stock 相同。
 2. **至多 N 步**：一次 `limited N f`，在 `f` 返回之前，在带着它的计数器的 context 上至多走 N 步；里面嵌套的 simproc、嵌套的 `limited`、`inherit` 过去的 context 上的步都算在内。
    里面嵌套的 `limited_alone`、`counting_alone` 里的步除外：它们只记在那一次运行自己的计数器上，由它自己的上限管。
+   指明在这次运行之外的 `limited_outside` 里的步也除外：它们记在那一次的计数器和其余开着的计数器上（第 14 节）。
    **一个 context 带着的开着的计数器总是一起变**：每走一步各加一，被拒绝的一步也各加一，除非其中已经有一个到达了上限，那时都不加；`charge k` 加的是这样的 k 步会加的数。
    所以一个计数器上记的是：在带着它的 context 上走的与 `charge` 记的步数，再加上在那里被拒绝、而当时还没有计数器到达上限的步数（每次一）。到达了上限的计数器记的是 N+1。
 3. **一次 `limited` 结束时，只要它自己的计数器、或者交给它的那个 context 带着的某个开着的计数器到达了上限，它就不会交回 `SOME`。**
    外面有开着的计数器到达了上限，它就抛 `EXCEEDED`；否则它自己的到达了上限，它就交回 `NONE`。
    所以在计数器到达了上限的那些层里，最外面的那一层交回 `NONE`，它里面的各层都抛 `EXCEEDED`（不管它们自己的计数器是不是也到达了），它外面的各层还没有到达上限、接着跑（被拒绝的那一步也记在它们上面，见第 6 节）。
    `NONE` 因此只会交给一个各层都还没有到达上限的调用方。
+   （`limited_alone`、`counting_alone`、`limited_outside` 除外：被它们拿走的计数器，它们结束时不看，第 14.3 节。）
    中间的代码把 `EXCEEDED` 吞掉（`try`、`can`、`handle _`）或换成别的异常，都改变不了这一点：
    到达了上限的计数器只要还开着，就拒绝之后的每一步，而且每个 `limited` 结束时都只看计数器。
    没到达上限时，`limited` 交回的是 `f` 返回之前做完的工作的结果（第 5 节）。
 4. **活得比运行久的 context 无害，也不受限**：一次受限的运行结束后还留着的 context（留在返回值、闭包、ref 里的），它带着的这一层计数器已结束，
-   以后在它上面化简，这一层既不计数也不引起拒绝；所以那些化简也不受这一层的上限管（第 5 节）。外面还开着的各层照常计数。
+   以后在它上面化简，这一层既不计数也不引起拒绝；所以那些化简也不受这一层的上限管（第 5 节）。外面还开着的各层照常计数（被这次运行拿走的除外）。
 
 接口**不**规定的：到达上限之后调用方做什么（原样交回输入、报错、打 warning）、N 取多少、要不要告诉用户。这些是调用方的事（第 9 节）。
 
@@ -267,7 +274,7 @@ congruence rule 与 congproc 改了项的那一下也算一步：代码评审 20
      初值为空的理由：受限的运行之外，context 不该带任何计数器，这样 `step` 什么都不做（保证 1）；而且 `init` 只拿到 theory，没有 N 可给。
      （初稿写的理由"否则同一个 theory 造出的 context 会共用一个 ref"是错的：`Proof_Context.init_global` 每次都重新跑各个 `init`，`Pure/context.ML:585-586`、`:612-614`。）
    - 每一列都是从**开着的**计数器造出来的（`limited` 往前加一个；`inherit` 把两个 context 开着的计数器合成一列；
-     `limited_alone`、`counting_alone` 从空的一列加一个），已结束的在造的时候就丢掉。
+     `limited_alone`、`counting_alone` 从空的一列加一个；`limited_outside` 去掉一个、再往前加一个），已结束的在造的时候就丢掉。
      所以一列里的计数器不会比造它时开着的层数多；一个活得比它的各层运行都久的 context 至多带着这么多个已结束的计数器，`step` 读到它们就跳过。
    - 不放在 simpset 里：`put_simpset` 会把整个 simpset 换掉，计数器就丢了；`Proof_Data` 的槽不受它影响。
      simplifier 交给 simproc 的 context 是从自己的派生的，所以嵌套的 simproc 看得见同样的计数器。
@@ -361,7 +368,8 @@ fun limited bound f ctxt =
   - `Lazy` 值还多一层：它若在被拒绝之后求值，会把 `EXCEEDED` 永久记住（`Pure/Concurrent/lazy.ML:108`），以后每次 force 都重新抛出，而那时已经没有人接。
 - **哪些 context 带着这次运行的计数器。** `f` 要在这三种 context 上做化简：它收到的那个 context；从它派生出来的 context；
   用 `Simp_Steps.inherit ctxt' (Proof_Context.init_global thy)` 造出来的新 context，其中 `ctxt'` 是 `f` 收到的那个。
-  （在它里面一次 `limited_alone`、`counting_alone` 交给那次运行的 `f` 的 context 及其派生的除外：那上面的步只归那一次运行管，第 2 节。）
+  （在它里面一次 `limited_alone`、`counting_alone` 交给那次运行的 `f` 的 context 及其派生的除外：那上面的步只归那一次运行管，第 2 节。
+  指明在这次运行之外的 `limited_outside` 交出的也除外，第 14 节。）
   - 从传给 `limited` 的那个 context（而不是 `f` 收到的那个）`inherit`，会漏掉这次运行自己的计数器。
   - 别的 context 都不带这次运行的计数器：没有 `inherit` 的新 context；调用之前就拿到手的 context，例如事先造好的 tactic `val tac = asm_full_simp_tac ctxt 1`。
     在它们上面走的步不受这次运行的上限管，这次运行的 `count` 也看不见。
@@ -387,6 +395,7 @@ fun limited bound f ctxt =
 
   这样命中在每个计数器上留下的恰好是不命中会留下的，结束的方式也相同（交回 `SOME`、交回 `NONE`、或者抛 `EXCEEDED`），
   不管这次查找用的上限是多少、在哪个 context 上做；填充里面有一个到达了自己上限的嵌套 `limited` 时也一样（第 6 节"被拒绝的步只记一次"）。
+  填充里用了 `limited_outside` 时有例外（第 14.3 节）。
   - 为什么命中也要放进 `limited`，例一（上限不同）：同一个 key 先在 `limited 1000` 里填好，存下的数是 60；后来另一处用上限 50 查它。
     不命中：填充在 `limited 50` 里重做，第 51 步被拒绝，交回 `NONE`，外面的计数器多了 51。
     命中若直接 `charge 60`：外面的计数器多了 60，调用方还拿到了结果。放进 `limited 50` 之后，`charge 60` 记到第 51 步被拒绝，交回 `NONE`，外面多了 51，与不命中相同。
@@ -412,9 +421,10 @@ fun limited bound f ctxt =
     让它直接收到 `EXCEEDED` 一路退出去，中间就不会有代码白白去走它处理 `NONE` 的那条路。
     外层只是没有余地、还没有到达上限时，里层照样交回 `NONE`，这是对的：拿到 `NONE` 的代码若不再走步就结束（例如原样交回输入），那一层仍然交回 `SOME`。
   - 一条推论：嵌套的 `limited N`，只要 N 不小于外面某一层在它开始时剩下的余地，就永远不会交回 `NONE`。
-    理由：里层的计数器每加一次，那一层也加一次，所以里层要到达上限的那一步，那一层同样没有余地。处处用同一个 N 时（`concept` 就是这样），嵌套的 `limited` 只会让 `EXCEEDED` 穿过去。
+    理由：里层的计数器每加一次，那一层也加一次，所以里层要到达上限的那一步，那一层同样没有余地。处处用同一个 N 时，嵌套的 `limited` 只会让 `EXCEEDED` 穿过去。
+    里面用了 `limited_outside` 时有例外（第 14.3 节）。
 - **被拒绝的步只记一次。** 被拒绝的一步在 context 带着的每个开着的计数器上各记一次，就像真走了一样；只有当其中已经有一个到达了上限时，才都不记。
-  所以一个 context 带着的开着的计数器在每一步上变的数都一样，一次填充结束时读到的计数，就包含了这次填充对它外面每个计数器所做的全部改动。
+  所以一个 context 带着的开着的计数器在每一步上变的数都一样，一次填充结束时读到的计数，就包含了这次填充对它外面每个计数器所做的全部改动（用了 `limited_outside` 时有例外，第 14.3 节）。
   - 吞掉 `EXCEEDED` 再重试的代码不会让账越记越多：拒绝它的那个计数器已经到达了上限，只要它还开着，之后被拒绝的步都不记。
   - 为什么不是"被拒绝的步不记账"（第三稿的写法）：那样命中缓存与不命中会给出不同的结果。
     例：一次填充的最后是一个 `limited 5`，它走了 5 步、第 6 步被它自己的计数器拒绝，填充接受了这个 `NONE`、正常返回，存下的步数是 5。
@@ -523,6 +533,7 @@ fun limited bound f ctxt =
   它说这句答复不需要再请作者：v7 的 R12 里这几项，作者 13:07 留给了它定。所以这两处不必再请作者定。
   它采用的前提是两条性质，后面的稿子若改了要告诉它：处处用同一个 N 时，嵌套的 `limited` 不自己交回 `NONE`（第 6 节的推论）；命中与不命中在每个计数器上留下的相同（第 5 节"缓存"）。
   它把 Q01 写进计划时，v7 里讲 client 的文字不照录，换成指向本方案；类型层的代码归 concept A1，由它转告以本接口为准。
+  【2027-01-02】里面用了 `limited_outside` 时，两条都有例外（第 14.3 节）。
   第四轮评审之后，这两条性质都没有变（裁判重新走过，报告 4.8 与第 8 节）；第 5 节"缓存"的写法变了（F26），本会话 16:31 已写信告诉 concept B，也把第二稿以来含义变了的四处告诉了 concept A1。
   - **client。** v7 的 R1 (i)（它的 225 至 241 行）要的是：开始一次受限的运行时带上一个 client；context 里已有同一个 client 的开着的计数器时就不另装；
     记若干步、读计数（那个 client 没有开着的计数器时读到"无"）、把计数器递给新造的 context，都只针对一个指定的 client；它的缓存规矩第 1、3 条建在这上面。本稿里没有 client。
@@ -547,6 +558,7 @@ fun limited bound f ctxt =
 - 第四轮评审之后加的一处：**命中时的 `charge`。** 第 5 节"缓存"现在要命中也放进与填充相同的 `limited`（那一轮的 F26）。对 `concept` 行为不变：
   它的填充都在同一个常数 N 之下、在调用处的 context 上做，存下的数不超过 N；这时直接 `charge k` 与放在 `limited N` 里 `charge k`，加的数相同，抛不抛 `EXCEEDED` 也相同。
   所以它可以保留 v7 的直接 `charge`（缓存规矩第 3 条），也可以改成第 5 节的写法，由 concept B 定。
+  【2027-01-02】`concept` 的上限不再处处相同时，这一条不成立：命中要照第 5 节放进 `limited`。
 
 ## 10. 作者交给本会话定的设计，列在这里供他过目
 
@@ -944,7 +956,8 @@ The terms below are those of the README of `extended_cong`, but a node is one of
 - **Contexts and caches.** Section 5 holds for this counter too: `inherit` is called for each kind, and
   a cache shared between bounded runs stores and charges this count too if it is filled under a bound on
   it. `limited_alone` and `counting_alone` set work apart from the open counters of their own kind only:
-  work that is to count on no enclosing counter needs one of them for each kind.
+  work that is to count on no enclosing counter needs one of them for each kind. `limited_outside`
+  (section 14) takes away a counter of its own kind only, too.
 - **Loop detection.** With `"skip"`, a term that recurs inside its own result fills the open counters of
   a kind that has a bound, so that the bounded run gives `NONE`; without a bound of either kind it is an
   error. A caller may bound the visits alone, so the detection has to know them.
@@ -1033,3 +1046,66 @@ same state differ by up to 1.7 %. Each call of a simproc looks into the context 
   `Simplifier_Trace`; `set_trace_ops` would replace it.
 - **A lower `simp_depth_limit`.** It bounds the depth; the number still grows with the number of rules.
 - **A limit on time.** The result would depend on the machine.
+
+## 14. A bounded run outside another one (`limited_outside`)
+
+Approved by the owner on 2027-01-02, with the function's name and the term "a bounded run outside another one"
+(「批准」).
+
+### 14.1 What it is for
+
+A run R bounds its own work, and inside it further pieces of work begin that have bounds of their own. They are not to
+use up the bound of R, but they are to count on everything else that is open where they begin: the runs around R, and
+what other code has opened inside R, for example a tool called there. In the package `concept` R is the closing of a
+condition, and the work inside it the closing of another condition.
+
+`limited` counts such work on R. `limited_alone` counts it on no counter but its own, and `inherit` from the context in
+which R began gives back the runs around R, but not what was opened inside R.
+
+### 14.2 The function
+
+```ML
+  val limited_outside: Proof.context -> int -> (Proof.context -> 'a) ->
+    Proof.context -> 'a option
+
+fun limited_outside from bound f =
+  limited bound f o Data.map (remove (op =) (hd (Data.get from)));
+```
+
+`limited_outside from N f ctxt` is `limited N f ctxt` with the new counter in place of one counter of `ctxt`: that of
+the bounded run that gave the context `from` to its `f`. `counting` puts the new counter first in the context that it
+gives, so it is the first counter of `from`. Every other open counter of `ctxt` stays.
+
+`from` is that context itself, not one derived from it, on which a further counter may stand in front. It is read
+without `open_counters`: where the run of `from` has ended, its counter is still the first one, and the first open one
+would be that of a run around it.
+
+### 14.3 Behaviour
+
+- At its end it decides as `limited` does, on the counters of `ctxt` without the one taken away.
+- Where R has reached its bound, a run outside R is still made and ends by its own counter; R then ends as it would
+  have.
+- Where `ctxt` does not carry the counter of R open, `limited_outside` is `limited`: R has ended, or a run inside R
+  has taken the counter away.
+- Such runs nest to any depth. Each takes at most one counter away, and one around it may have taken another.
+- `inherit` only adds: from a context that carries the counter of R it gives that counter back.
+- A counter opened inside R can count more than R. So two statements of section 6 do not hold across a run outside R:
+  - that a nested `limited N` with the same `N` does not give `NONE` itself;
+  - that the count of a filling is what it adds to every counter around it. A filling that begins a run outside a run
+    around it goes into `limited_alone`, and its count is charged afterwards, as on a hit.
+
+**No operation takes an open counter away without a counter with a bound in its place.** It held for `limited_alone`
+and `counting_alone`, and holds with this one. So on a context derived from the one that a bounded run gave, each event
+counts, while these runs last, on the counter of that run, or on that of a run inside it that is alone or outside
+another one.
+
+### 14.4 Considered
+
+- **`leave from ctxt`**, the context without that counter, as an operation by itself. Where no other counter is open,
+  it gives a context on which nothing counts: what `uncounted` allowed, which was removed for that (section 2). Every
+  known use begins a bounded run at once.
+- **Closing the counter of R meanwhile.** It would be closed on every context, also on those of R that the code inside
+  still holds.
+- **A mark on a counter that later runs pass over.** Which run is passed over is the caller's rule; every counter would
+  carry a field for one user.
+- **`counting_outside`.** Nothing needs it.

@@ -238,6 +238,7 @@ Simp_Steps.count : Proof.context -> int option
 Simp_Steps.inherit : Proof.context -> Proof.context -> Proof.context
 Simp_Steps.limited_alone : int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 Simp_Steps.counting_alone : int -> (Proof.context -> 'a) -> Proof.context -> 'a Exn.result * int
+Simp_Steps.limited_outside : Proof.context -> int -> (Proof.context -> 'a) -> Proof.context -> 'a option
 ```
 
 `limited N f ctxt` (`N ≥ 0`) runs `f` with at most `N` simplifier steps. It gives `f` a context
@@ -295,7 +296,9 @@ So code that catches `EXCEEDED` (`try`, `can`) cannot turn a run that reached it
 result. Nested runs each have their own bound: when `limited 100` reaches its bound inside
 `limited 10000`, the inner one returns `NONE` and the outer one goes on, with 101 more steps on
 its counter. With the same `N` everywhere, no counted step makes a nested `limited N` return `NONE`
-itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
+itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`. This does not hold for a
+`limited N` in which a run outside one around it begins (`limited_outside`, below): the `limited N`
+counts the steps of that run, and the one around it does not.
 
 - `counting N f ctxt` runs `f` as `limited N f ctxt` does, but gives no verdict: it returns what
   `f` gave or raised (an interrupt passes through) and what the new counter counted, `N + 1`
@@ -327,8 +330,18 @@ itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
 - `limited_alone N f ctxt` and `counting_alone N f ctxt` are `limited` and `counting` with the new
   counter in place of the open counters of `ctxt`, meters included: the steps of `f` count on it
   alone, and no step counter of `ctxt` counts them or ends `f`, also where one of them has reached
-  its bound. They are the only way to leave the open counters of a context: no other operation takes
-  an open counter away.
+  its bound.
+- `limited_outside from N f ctxt` is `limited N f ctxt` with the new counter in place of one counter
+  of `ctxt`: that of the bounded run that gave the context `from` to its `f`. Give `from` as that run
+  gave it: on a context derived from it, a counter opened since, such as a meter, may come first and
+  would be taken away instead. The counter of that run neither counts the steps of `f` nor ends `f`,
+  also where it has reached its bound, and the run goes on afterwards with the count it had. Every
+  other open counter of `ctxt` counts them, also one opened inside that run, for example by a tool
+  called there. Use it where a run bounds its own work and starts further pieces of work that have
+  bounds of their own and are not to use up its bound. They nest to any depth, each outside the run of
+  the one around it. Where `ctxt` does not carry that counter open, since its run has ended or a run
+  inside it has taken the counter away, `limited_outside` is `limited`. No other operation than these
+  three takes an open counter away, and each puts a new counter with a bound in its place.
 - `inherit from to` adds the open counters of `from` that `to` lacks, in front of those of `to`, as
   the inner ones; none of `to` is taken away.
 
@@ -340,10 +353,11 @@ itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
   `EXCEEDED` keeps that as its result: every later `Lazy.force` raises `EXCEEDED` again, also
   outside every `limited`.
 - **Simplify on a context that carries the counter**: the context `f` receives, a context derived
-  from it, or, for a context made afresh, `Simp_Steps.inherit ctxt' (Proof_Context.init_global thy)`
-  where `ctxt'` is the context `f` received. Steps on any other context (one made afresh without
-  `inherit`, one obtained before the call, for example in a tactic built beforehand) are not
-  counted by this run.
+  from it (unless a `limited_alone`, `counting_alone` or `limited_outside` begun there has taken the
+  counter away), or, for a context made afresh, `Simp_Steps.inherit ctxt' (Proof_Context.init_global
+  thy)` where `ctxt'` is the context `f` received. Steps on any other context (one made afresh without
+  `inherit`, one obtained before the call, for example in a tactic built beforehand) are not counted
+  by this run.
 - **A context that outlives its `limited`** (in a result, a closure, a reference) no longer carries
   that counter: simplification on it is neither counted nor refused by it.
 - **To learn whether your own work finished within a bound, put it in a `limited`**, nested or
@@ -354,11 +368,13 @@ itself: `EXCEEDED` passes through it, and the outermost one returns `NONE`.
   inside a `limited` with the same bound, on the same context. Compute the key and look it up
   outside both. Then a hit leaves on every counter what a miss leaves, and ends as the miss ends.
   This does not hold for a filling that depends on the room of the counters around it, as one does
-  that asks `room`, for example to call `reach_bound`: the stored count does not show it. Run such a
-  filling in `limited_alone`, store its result, and then `charge` its count as on a hit. A filling
-  that simplifies can also be started inside a simplification. On the context given there it shares
-  the conditions proved so far and those being proved (`simp_conditions_once`): it may count less
-  than elsewhere, and leave open what it proves elsewhere. So start it on
+  that asks `room`, for example to call `reach_bound`: the stored count does not show it. Nor does it
+  hold for a filling that begins a run outside a run around the filling (`limited_outside`): the
+  counter of the run around does not count the steps of the other one, but a hit would charge them to
+  it. Run such a filling in `limited_alone`, store its result, and then `charge` its count as on a
+  hit. A filling that simplifies can also be started inside a simplification. On the context given
+  there it shares the conditions proved so far and those being proved (`simp_conditions_once`): it may
+  count less than elsewhere, and leave open what it proves elsewhere. So start it on
   `Simplifier.reset_simp_depth` of that context: there its result and its count are the same
   everywhere.
 
@@ -429,7 +445,8 @@ goes through its whole term.
 "How steps are counted and refused" and "Rules for callers" hold for `Simp_Visits` with "event" in
 place of "step". A step does not count on a counter of `Simp_Visits`, nor an event of `Simp_Visits` on
 a counter of steps, and each function acts on the counters of its own structure only: inside
-`Simp_Visits.limited_alone`, a counter of steps in `ctxt` still counts the steps of `f` and can end `f`.
+`Simp_Visits.limited_alone`, a counter of steps in `ctxt` still counts the steps of `f` and can end `f`,
+and `Simp_Visits.limited_outside` takes away a counter of `Simp_Visits` only.
 Work that is to count on no enclosing counter needs `limited_alone` or `counting_alone` of both
 structures, and a context made afresh needs `inherit` of both:
 

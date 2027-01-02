@@ -36,6 +36,7 @@ src/Pure/simp_steps.ML BOUNDED_COUNT val room
 src/Pure/simp_steps.ML BOUNDED_COUNT val reach_bound
 src/Pure/simp_steps.ML BOUNDED_COUNT val counting_alone
 src/Pure/simp_steps.ML BOUNDED_COUNT val limited_alone
+src/Pure/simp_steps.ML BOUNDED_COUNT val limited_outside
 src/Pure/simplifier.ML SIMPLIFIER val read_simp_pattern
 src/Pure/simplifier.ML SIMPLIFIER val pretty_simps
 src/Pure/simplifier.ML SIMPLIFIER val pretty_simps_matching

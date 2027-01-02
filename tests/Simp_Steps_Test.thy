@@ -1,6 +1,6 @@
 (* Checks of the bounds on the steps and on the work of the simplifier (structures Simp_Steps,
    Simp_Visits).  The numbers are those of section 8 of ai-artifacts/SIMP_STEP_LIMIT_PLAN.md;
-   section 17 checks its section 13.  Any failing check fails the build. *)
+   section 17 checks its section 13, section 18 its section 14.  Any failing check fails the build. *)
 
 theory Simp_Steps_Test
   imports Generic_Mksimps_Test_Base
@@ -1298,6 +1298,145 @@ in
         (around (Simp_Visits.limited_alone 100) = (0, 1));
       check "17: alone for both kinds" (around (limited_alone 100) = (0, 0))
     end;
+end;
+\<close>
+
+
+section \<open>18. Bounded runs outside another one: \<open>limited_outside\<close>\<close>
+
+(*below, R is the run outside which the other ones are*)
+ML \<open>
+local
+  val ctxt = \<^context>;
+  val count = Simp_Steps.count;
+
+  (*ending, for a bounded run outside the one that gave from*)
+  fun ending_outside from bound f ctxt =
+    (case Simp_Steps.limited_outside from bound f ctxt of
+      SOME x => Returned x
+    | NONE => Reached)
+    handle Simp_Steps.EXCEEDED => Exceeded;
+
+  (*ending f, which returns, gives this*)
+  fun given (Returned x) = x
+    | given _ = raise Fail "a run that is to return has ended at a bound";
+in
+  (*the steps of the run outside R count on its counter and on all others that are open there: that
+    of a run around R, and a counter and a meter opened inside R; R counts none of them*)
+  val _ =
+    check "18: the steps of a run outside another one"
+      (given (ending 1000 (fn around =>
+        given (ending 3 (fn r =>
+          given (ending 500 (fn inside =>
+            let
+              val (ctxt', read) = Simp_Steps.meter inside;
+              val own =
+                ending_outside r 100 (fn outside =>
+                  (steps 40 outside; (count outside, Simp_Steps.room outside))) ctxt';
+            in (own, read (), count inside, count r, count around) end) r)) around)) ctxt) =
+        (Returned (SOME 40, SOME 60), 40, SOME 40, SOME 0, SOME 40));
+
+  (*it reaches its own bound, and R goes on with the count it had*)
+  val _ =
+    check "18: a run outside another one reaches its own bound"
+      (given (ending 1000 (fn around =>
+        given (ending 3 (fn r =>
+          (steps 2 r;
+           let val result = ending_outside r 10 spin r
+           in steps 1 r; (result, count r, count around) end)) around)) ctxt) =
+        (Reached, SOME 3, SOME 14));
+
+  (*a counter opened inside R ends the run outside R, and R goes on*)
+  val _ =
+    let val seen = Unsynchronized.ref NONE in
+      check "18: a counter opened inside reaches its bound"
+        (given (ending 3 (fn r =>
+          (ending 5 (fn inside =>
+            seen := SOME (ending_outside r 100 (steps 50) inside)) r, count r)) ctxt) =
+          (Reached, SOME 0));
+      check "18: it ends the run outside" (! seen = SOME Exceeded)
+    end;
+
+  (*so does the counter of a run around R, which ends R too*)
+  val _ =
+    let val seen = Unsynchronized.ref NONE in
+      check "18: a counter around reaches its bound"
+        (ending 5 (fn around =>
+          seen := SOME (ending 3 (fn r => ignore (ending_outside r 100 (steps 50) r)) around))
+          ctxt = Reached);
+      check "18: it ends the run inside it" (! seen = SOME Exceeded)
+    end;
+
+  (*where R has reached its bound, a run outside it is still made and ends by its own counter; R
+    then ends as it would have*)
+  val _ =
+    let val seen = Unsynchronized.ref NONE in
+      check "18: the other run has reached its bound"
+        (is_reached (ending 3 (fn r =>
+          (ignore (try (steps 10) r); seen := SOME (ending_outside r 10 (steps 10) r))) ctxt));
+      check "18: a run outside one that has reached its bound" (! seen = SOME (Returned ()))
+    end;
+
+  (*to any depth: each counts on none of the runs outside which it and those around it are*)
+  val _ =
+    check "18: a run outside a run outside another one"
+      (given (ending 1000 (fn around =>
+        given (ending 3 (fn r =>
+          given (ending_outside r 4 (fn first =>
+            let val result = ending_outside first 100 (steps 50) first
+            in (result, count first, count r, count around) end) r)) around)) ctxt) =
+        (Returned (), SOME 0, SOME 0, SOME 50));
+
+  (*several runs between, the second one itself outside R: outside R, all of them count; outside
+    the second one, those opened around it and inside it do*)
+  val _ =
+    let
+      fun counts choose =
+        given (ending 3 (fn r =>
+          given (ending 200 (fn first =>
+            given (ending_outside r 300 (fn second =>
+              given (ending 400 (fn third =>
+                (ending_outside (choose (r, second)) 100 (steps 50) third,
+                  map count [third, second, first, r])) second)) first)) r)) ctxt);
+    in
+      check "18: several runs between"
+        (counts #1 = (Returned (), [SOME 50, SOME 50, SOME 50, SOME 0]));
+      check "18: outside a run that is outside another one"
+        (counts #2 = (Returned (), [SOME 50, SOME 0, SOME 50, SOME 0]))
+    end;
+
+  (*the count of a filling that begins a run outside R (the cache of section 5 of the plan) is not
+    what the filling adds to R; a filling in limited_alone adds nothing to R, so its count can be
+    charged afterwards*)
+  val _ =
+    let
+      fun fill r ctxt' = (steps 1 ctxt'; ignore (ending_outside r 100 (steps 50) ctxt'));
+      fun added lim =
+        given (ending 1000 (fn r =>
+          let val k = the (lim 100 (fn ctxt' => (fill r ctxt'; the (count ctxt'))) r)
+          in (k, the (count r)) end) ctxt);
+    in
+      check "18: a filling" (added Simp_Steps.limited = (51, 1));
+      check "18: a filling alone" (added Simp_Steps.limited_alone = (51, 0))
+    end;
+
+  (*where R has ended, it is limited*)
+  val _ =
+    check "18: the other run has ended"
+      (given (ending 100 (fn around =>
+        let val r = the (Simp_Steps.limited 50 I around)
+        in (ending_outside r 10 (steps 5) around, count around) end) ctxt) =
+        (Returned (), SOME 5));
+
+  (*it takes no counter of another kind away*)
+  val _ =
+    check "18: two kinds of events"
+      (given (ending 100 (fn ctxt' =>
+        the (Other_Count.limited 3 (fn r =>
+          the (Other_Count.limited_outside r 100 (fn outside =>
+            (steps 7 outside; Other_Count.charge 50 outside;
+             (count outside, Other_Count.count outside, Other_Count.count r))) r)) ctxt')) ctxt) =
+        (SOME 7, SOME 50, SOME 0));
 end;
 \<close>
 
