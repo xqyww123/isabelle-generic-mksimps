@@ -43,6 +43,8 @@ Simplifier.make_mksimps_handler :
 Simplifier.add_mksimps_handler : string * mksimps_handler -> Proof.context -> Proof.context
 Simplifier.del_mksimps_handler : string -> Proof.context -> Proof.context
 Simplifier.mksimps_context : thm -> Proof.context -> thm list * Proof.context
+Simplifier.assuming_prem : Proof.context -> bool
+Simplifier.mksimps_prem : thm -> Proof.context -> thm list * Proof.context
 Simplifier.simproc_can_use_thm : Proof.context -> thm -> bool
 Simplifier.assumed_prems : Proof.context -> thm list
 ```
@@ -61,6 +63,13 @@ The same names are in `Raw_Simplifier`. `print_simpset` lists the handlers, and
    that theorem (premises included, `maxidx` exact). The first that returns `SOME (rules, ctxt')`
    gives the result; `NONE` passes to the next.
 4. If no handler matches, or all return `NONE`, the mksimps function gets the original theorem.
+
+A handler can ask which of the two it has got: `Simplifier.assuming_prem ctxt` holds while the
+simplifier hands over a premise that it assumes, also for the parts that a handler dispatches again,
+and not for a rule given explicitly, even one that rests on an assumption of the proof. The theorem
+alone does not tell them apart: after `assume h: P`, the rule of `simp add: h` and the premise of
+`using h by simp` are the same theorem `P ⊢ P`. ML code that assumes a premise as the simplifier
+does calls `Simplifier.mksimps_prem` in place of `mksimps_context`.
 
 A handler's rules are final. To split a theorem, a handler calls `mksimps_context` on each part;
 to keep the default rules, it calls `Simplifier.get_mksimps_context ctxt th ctxt`.
@@ -841,6 +850,11 @@ of schematic variables and further conditions of the rule. So in HOL the rules o
 `∀x. A x ⟶ A x`, `∀x∈S. A x ⟶ A x` and `A ∧ B ⟹ A` are left out, and `(A ⟶ A) ∧ D` gives those of
 `D` only. `(∀x. A x) ⟹ A a` is taken, since `∀x. A x` gives `A ?x ≡ True`, another rule. Not
 recognised is what mksimps does not split: `x ∈ S ∩ T ⟹ x ∈ S` is taken.
+
+The handlers get `A ⟹ A` alone, without the other conditions of the rule. A handler that rewrites
+the rules of a theorem with the help of its premises leaves alone a rule of which the simpset takes
+nothing as it is written (`Simplifier.mk_rrules` on the context without the handler tells);
+otherwise `B ⟹ A ⟹ A` comes back as a rule that no condition gives.
 
 A rule may also be taken where several of its conditions have one shape and come in another order
 than in `A`, or with others between: with `⋀x. P x ⟹ Q x ⟹ C` for `A`, `A ⟹ P a ⟹ Q a ⟹ C` is left

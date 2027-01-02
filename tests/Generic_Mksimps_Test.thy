@@ -960,4 +960,90 @@ in
 end
 \<close>
 
+
+section \<open>Whether the handlers get a premise that the simplifier assumes\<close>
+
+text \<open>A handler on every proposition logs each theorem it gets with \<open>assuming_prem\<close>, a simproc on
+  \<open>Q _\<close> the value in the context it gets.\<close>
+
+ML \<open>
+structure Flag_Log = Context_Log(type entry = term * bool);
+
+local
+  val ctxt = \<^context>;
+  val flag_Q = Simplifier.make_simproc ctxt
+    {name = "flag_Q", kind = Simplifier.Simproc, lhss = [\<^term>\<open>Q x\<close>], identifier = [],
+     proc = fn _ => fn ctxt => fn ct =>
+      (Flag_Log.log ctxt (HOLogic.mk_Trueprop (Thm.term_of ct), Simplifier.assuming_prem ctxt);
+       NONE)};
+  val flag_ctxt = ctxt
+    |> add_handler "test.flag" {patterns = [\<^prop>\<open>x::bool\<close>], priority = ~10, kept = true}
+      (fn ctxt => fn th =>
+        (Flag_Log.log ctxt (Thm.prop_of th, Simplifier.assuming_prem ctxt); default_rules ctxt th))
+    |> Simplifier.add_proc flag_Q;
+  fun logged f = #2 (Flag_Log.logged f flag_ctxt);
+  fun rewriting conv s = logged (fn ctxt => conv ctxt (Thm.cterm_of ctxt (read_prop ctxt s)));
+  fun adding th = logged (Simplifier.add_simps [th]);
+  (*the values logged for s: at least one, each b*)
+  fun check_flag name log s b =
+    let val bs = map #2 (filter (fn (t, _) => t aconv read_prop ctxt s) log) in
+      check_showing name
+        (fn () => commas (map (fn (t, b) => plain ctxt t ^ ": " ^ Bool.toString b) log))
+        (not (null bs) andalso forall (fn b' => b' = b) bs)
+    end;
+  val P_a = assume_prop ctxt "P a";
+in
+  val _ =
+    check_flag "assuming_prem: a rule given explicitly" (adding (mk_thm ctxt "P a")) "P a" false;
+  val _ =
+    let val log = rewriting Simplifier.asm_full_rewrite "P a \<Longrightarrow> Q a" in
+      check_flag "assuming_prem: a premise (simp)" log "P a" true;
+      check_flag "assuming_prem: the context after the premise" log "Q a" false
+    end;
+  val _ =
+    check_flag "assuming_prem: a premise (simp (no_asm_simp))"
+      (rewriting Simplifier.asm_rewrite "P a \<Longrightarrow> Q a") "P a" true;
+  val _ =
+    check_flag "assuming_prem: a premise (simp (asm_lr))"
+      (rewriting Simplifier.asm_lr_rewrite "P a \<Longrightarrow> Q a") "P a" true;
+  val _ =
+    let val log = rewriting Simplifier.asm_full_rewrite "P a \<and> P b \<Longrightarrow> Q a" in
+      check_flag "assuming_prem: a part of a premise" log "P a" true;
+      check_flag "assuming_prem: the other part" log "P b" true
+    end;
+  (*A \<Longrightarrow> A for the condition of a rule has the value of the rule*)
+  val _ =
+    let val log = rewriting Simplifier.asm_full_rewrite "(R b \<Longrightarrow> P a) \<Longrightarrow> Q a" in
+      check_flag "assuming_prem: a premise with a condition" log "R b \<Longrightarrow> P a" true;
+      check_flag "assuming_prem: A \<Longrightarrow> A for its condition" log "R b \<Longrightarrow> R b" true
+    end;
+  val _ =
+    let val log = adding (mk_thm ctxt "R b \<Longrightarrow> P a") in
+      check_flag "assuming_prem: a rule with a condition given explicitly" log "R b \<Longrightarrow> P a" false;
+      check_flag "assuming_prem: A \<Longrightarrow> A for its condition, explicitly" log "R b \<Longrightarrow> R b" false
+    end;
+  (*P a \<turnstile> P a, the premise above, given explicitly as after assume h: P a and simp add: h*)
+  val _ = check_flag "assuming_prem: an assumption given explicitly" (adding P_a) "P a" false;
+  val _ =
+    check_flag "assuming_prem: mksimps_context" (logged (Simplifier.mksimps_context P_a)) "P a"
+      false;
+  val _ =
+    check_flag "assuming_prem: mksimps_prem" (logged (Simplifier.mksimps_prem P_a)) "P a" true;
+  val _ =
+    check "assuming_prem: the context mksimps_prem gives back"
+      (not (Simplifier.assuming_prem (#2 (Simplifier.mksimps_prem P_a flag_ctxt))));
+  (*the handler for the premise R b simplifies Q c on the context it got*)
+  val _ =
+    check_flag "assuming_prem: a simplification that a handler starts"
+      (#2 (Flag_Log.logged (fn ctxt =>
+          (ctxt
+            |> add_handler "test.nested" {patterns = [\<^prop>\<open>R x\<close>], priority = 0, kept = true}
+              (fn ctxt => fn th =>
+                (Simplifier.asm_full_rewrite ctxt \<^cterm>\<open>Q c\<close>; default_rules ctxt th))
+            |> (fn ctxt => Simplifier.asm_full_rewrite ctxt \<^cterm>\<open>R b \<Longrightarrow> P a\<close>)))
+        flag_ctxt))
+      "Q c" false;
+end
+\<close>
+
 end
